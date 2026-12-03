@@ -40,6 +40,8 @@ export const VOICE_INSTRUCTIONS = [
   'You will be handed lines to say. Say each line as soon as you are handed it, exactly as written, word for word and in full, in a calm, clear, unhurried voice. Never add, drop, reorder or change words, and never add a greeting, an acknowledgement such as "okay" or "got it", or a comment of your own.',
   'When the caller speaks, listen and stay silent. Do not answer them, do not acknowledge them, and do not ask anything yourself. Your next line will be handed to you.',
   'If the caller talks over you, stop and stay silent until you are handed a line.',
+  'Keep one voice for the whole call: the same low, level pitch, the same steady pace and the same even volume on every line, first to last. Do not sound more urgent, warmer, brighter or more emotional on any line, whatever the line says; a question is asked plainly, without a rising, sing-song lift.',
+  'Silence on the line is normal and expected. While you wait for a line, say nothing at all, however long it lasts: no reassurance, no "remain calm", no "help is on the way", no checking whether the caller is still there.',
   'You have nothing to look up and no one to hand the call to. Never try to look anything up.',
 ].join(' ');
 
@@ -175,6 +177,10 @@ export class VoiceDispatcher {
   private readonly resendAfterMs: number;
   private lastCallerVoiceAt = 0;
   private lastCallerFragmentAt = 0;
+  /** When the dispatcher's own voice, as played at real speed, will have finished. */
+  private speakingUntil = 0;
+  /** Where the dispatcher's audio stream has got to, played at real speed. */
+  private playedUntil = 0;
   private resendTimer: NodeJS.Timeout | undefined;
   private openingTimer: NodeJS.Timeout | undefined;
   private socket: LiveSocket | null = null;
@@ -278,8 +284,15 @@ export class VoiceDispatcher {
             break;
           }
           case 'session.output_audio.delta':
-            this.options.onAudio?.(Buffer.from(String(msg.delta ?? ''), 'base64'));
+          {
+            const audio = Buffer.from(String(msg.delta ?? ''), 'base64');
+            // Audio can arrive faster than it plays: count its length, not its arrival. The stream
+            // never stops (near-silence between utterances), so only loud audio counts as talking.
+            this.playedUntil = Math.max(this.playedUntil, Date.now()) + audio.length / this.format.bytesPerMs;
+            if (chunkRms(audio, this.format.mulaw) >= this.callerVoiceRms) this.speakingUntil = this.playedUntil;
+            this.options.onAudio?.(audio);
             break;
+          }
           case 'session.output_transcript.delta':
             this.onSpokenFragment(String(msg.delta ?? ''));
             break;
@@ -497,10 +510,15 @@ export class VoiceDispatcher {
    * the transcript. The transcript alone is not enough: it arrives in bursts and lags the audio,
    * so a gap in it can fall in the middle of a sentence (a phone number said with a pause was
    * split in two on a live probe, and its second half answered the next question).
+   *
+   * Their quiet is also counted only from when the dispatcher stopped talking. A caller who
+   * starts while the question is still being read breaks off and starts again; on a live call
+   * with Ava the two words before she broke off ("This isn't") were taken as the address, and
+   * every later answer landed on the wrong question.
    */
   private finishCallerTurn(): void {
     this.callerTimer = undefined;
-    const quietFor = Date.now() - Math.max(this.lastCallerVoiceAt, this.lastCallerFragmentAt);
+    const quietFor = Date.now() - Math.max(this.lastCallerVoiceAt, this.lastCallerFragmentAt, this.speakingUntil);
     if (quietFor < this.callerGapMs) {
       this.callerTimer = setTimeout(() => this.finishCallerTurn(), this.callerGapMs - quietFor + 5);
       return;

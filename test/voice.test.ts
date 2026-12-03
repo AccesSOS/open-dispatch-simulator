@@ -291,3 +291,26 @@ test('an address is found inside a long spoken answer with the number spelled ou
   t.answer('we are on a side street near the school');
   assert.equal(t.result().values.location, undefined);
 });
+
+test('a caller who starts over the dispatcher and breaks off is not taken at their first words', async () => {
+  const { live, events, dispatcher } = await open({ spokenNotice: false, callerGapMs: 40 });
+  const before = live.handed().length;
+  // The dispatcher is still reading its question: 300 ms of audio (24 kHz 16-bit = 48 bytes/ms).
+  const loud = Buffer.alloc(300 * 48);
+  for (let i = 0; i < loud.length; i += 2) loud.writeInt16LE(i % 4 ? 6000 : -6000, i);
+  live.receive({ type: 'session.output_audio.delta', delta: loud.toString('base64') });
+  live.receive({ type: 'session.input_transcript.delta', delta: "This isn't" });
+  await wait(150);
+  assert.equal(live.handed().length, before, 'no next line while the dispatcher is still talking');
+  live.receive({ type: 'session.input_transcript.delta', delta: ' — the address is 12 Oak Street.' });
+  // The dispatcher's stream goes on as near-silence between lines: that is not talking.
+  for (let i = 0; i < 20; i++) {
+    live.receive({ type: 'session.output_audio.delta', delta: Buffer.alloc(20 * 48).toString('base64') });
+    await wait(20);
+  }
+  const finals = events.filter((e) => e.type === 'transcript' && e.role === 'caller' && e.final);
+  assert.equal(finals.length, 1);
+  assert.match((finals[0] as { text: string }).text, /12 Oak Street/);
+  assert.equal(live.handed().length, before + 1);
+  dispatcher.close();
+});
