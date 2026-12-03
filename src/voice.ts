@@ -43,6 +43,13 @@ export const VOICE_INSTRUCTIONS = [
   'You have nothing to look up and no one to hand the call to. Never try to look anything up.',
 ].join(' ');
 
+/**
+ * What the second, listening session is told when `separateEars` is on. It only transcribes: its
+ * own voice is never played to anyone.
+ */
+export const EARS_INSTRUCTIONS =
+  'You are a silent listener on a phone line. Your only job is to listen. Never speak, never answer, never acknowledge. Stay completely silent whatever is said.';
+
 export type AudioFormat =
   /** 24 kHz, 16-bit little-endian mono PCM — what a browser page uses. */
   | 'pcm24k'
@@ -113,6 +120,15 @@ export interface VoiceDispatcherOptions {
   model?: string;
   voice?: string;
   format?: AudioFormat;
+  /**
+   * Listen on a second Live session, so the speaking model never hears the caller (default false).
+   *
+   * With one session the model that reads the lines also hears the caller, and with a talkative
+   * caller it starts answering them itself: on a live call with accesSOS's Ava it replaced pack
+   * questions with its own and announced "help is being dispatched" before the engine got there.
+   * A model that hears only silence has nothing to react to. The cost is a second session.
+   */
+  separateEars?: boolean;
   /** Say SPOKEN_SIMULATION_NOTICE before the greeting (default true). */
   spokenNotice?: boolean;
   /**
@@ -162,6 +178,11 @@ export class VoiceDispatcher {
   private resendTimer: NodeJS.Timeout | undefined;
   private openingTimer: NodeJS.Timeout | undefined;
   private socket: LiveSocket | null = null;
+  /** `separateEars`: the listening session, and its own input clock. */
+  private ears: LiveSocket | null = null;
+  private earsStarted = false;
+  private earsT0 = 0;
+  private earsSentMs = 0;
   private started = false;
   private closed = false;
   private doneSent = false;
@@ -204,6 +225,7 @@ export class VoiceDispatcher {
       this.options.connect ?? ((url, headers) => new WebSocket(url, { headers }) as unknown as LiveSocket);
     const socket = connect(LIVE_URL, { Authorization: `Bearer ${this.options.apiKey}` });
     this.socket = socket;
+    if (this.options.separateEars) this.openEars(connect);
 
     return new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -262,7 +284,8 @@ export class VoiceDispatcher {
             this.onSpokenFragment(String(msg.delta ?? ''));
             break;
           case 'session.input_transcript.delta':
-            this.onCallerFragment(String(msg.delta ?? ''));
+            // With separate ears this session hears only silence; anything here is not the caller.
+            if (!this.options.separateEars) this.onCallerFragment(String(msg.delta ?? ''));
             break;
           case 'session.delegation.created': {
             // The model tried to look something up. There is nothing to look up: answer with the
@@ -299,10 +322,65 @@ export class VoiceDispatcher {
     });
   }
 
+  /** The listening session (`separateEars`): it gets the caller's audio and gives back a transcript. */
+  private openEars(connect: (url: string, headers: Record<string, string>) => LiveSocket): void {
+    const ears = connect(LIVE_URL, { Authorization: `Bearer ${this.options.apiKey}` });
+    this.ears = ears;
+    ears.on('open', () => {
+      ears.send(
+        JSON.stringify({
+          type: 'session.start',
+          event_id: 'ods_ears_start',
+          session: {
+            model: this.options.model ?? DEFAULT_VOICE_MODEL,
+            instructions: EARS_INSTRUCTIONS,
+            audio: { format: this.format.wire, output: { voice: this.options.voice ?? DEFAULT_VOICE } },
+            delegation: { type: 'client' },
+          },
+        }),
+      );
+    });
+    ears.on('message', (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (msg.type === 'session.started') {
+        this.earsStarted = true;
+        this.earsT0 = Date.now();
+        this.earsSentMs = 0;
+      } else if (msg.type === 'session.input_transcript.delta') this.onCallerFragment(String(msg.delta ?? ''));
+      else if (msg.type === 'error') {
+        const error = msg.error as { code?: string; message?: string } | undefined;
+        this.emit({ type: 'error', message: `live api (listening session): ${error?.code ?? 'error'} — ${error?.message ?? 'request refused'}` });
+      } else if (msg.type === 'session.closed' && !this.closed) {
+        this.emit({ type: 'error', message: `live api closed the listening session (${String(msg.reason ?? 'unknown')})` });
+      }
+    });
+    ears.on('error', (err) => this.emit({ type: 'error', message: `listening session: ${err.message}` }));
+    ears.on('close', () => {
+      this.earsStarted = false;
+    });
+  }
+
   /** Caller audio, in `format`. Any chunk size. */
   sendAudio(chunk: Buffer): void {
     if (!this.started || this.closed || chunk.length === 0) return;
     const ms = chunk.length / this.format.bytesPerMs;
+    if (this.options.separateEars) {
+      // The speaking session never gets this: tick() keeps it fed with silence.
+      if (!this.earsStarted) return;
+      if (this.earsSentMs - (Date.now() - this.earsT0) + ms > MAX_AHEAD_MS) {
+        this.droppedMs += ms;
+        return;
+      }
+      this.earsSentMs += ms;
+      if (chunkRms(chunk, this.format.mulaw) >= this.callerVoiceRms) this.lastCallerVoiceAt = Date.now();
+      this.ears?.send(JSON.stringify({ type: 'session.input_audio.append', audio: chunk.toString('base64') }));
+      return;
+    }
     if (this.lead() + ms > MAX_AHEAD_MS) {
       this.droppedMs += ms;
       return;
@@ -327,7 +405,16 @@ export class VoiceDispatcher {
     this.stopTimers();
     this.send({ type: 'session.close' });
     const socket = this.socket;
-    setTimeout(() => socket?.close(), 500).unref?.();
+    const ears = this.ears;
+    try {
+      ears?.send(JSON.stringify({ type: 'session.close' }));
+    } catch {
+      /* already gone */
+    }
+    setTimeout(() => {
+      socket?.close();
+      ears?.close();
+    }, 500).unref?.();
     this.emit({ type: 'closed' });
   }
 
@@ -362,10 +449,20 @@ export class VoiceDispatcher {
 
   /** The Live API wants input audio the whole session: fill quiet stretches with silence. */
   private tick(): void {
-    if (this.closed || -this.lead() < FILL_BEHIND_MS) return;
-    this.sentMs += TICK_MS;
+    if (this.closed) return;
     const frame = Buffer.alloc(TICK_MS * this.format.bytesPerMs, this.format.silence);
-    this.send({ type: 'session.input_audio.append', audio: frame.toString('base64') });
+    if (-this.lead() >= FILL_BEHIND_MS) {
+      this.sentMs += TICK_MS;
+      this.send({ type: 'session.input_audio.append', audio: frame.toString('base64') });
+    }
+    if (this.earsStarted && Date.now() - this.earsT0 - this.earsSentMs >= FILL_BEHIND_MS) {
+      this.earsSentMs += TICK_MS;
+      try {
+        this.ears?.send(JSON.stringify({ type: 'session.input_audio.append', audio: frame.toString('base64') }));
+      } catch {
+        /* its close handler reports it */
+      }
+    }
   }
 
   /** Hand the model the engine's lines to say, as one piece of speech. */

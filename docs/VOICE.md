@@ -69,6 +69,12 @@ line.on('audio', (chunk) => dispatcher.sendAudio(chunk)); // the caller's voice
 
 Audio in and out is raw: 24 kHz 16-bit mono PCM, or 8 kHz μ-law. The dispatcher's audio is a continuous stream, with near-silence between its lines.
 
+### A talkative caller: `separateEars`
+
+With one session, the model that reads the lines also hears the caller. With a caller who answers in a word or two that is fine. With a talkative one it starts answering them itself: on a live call with accesSOS's Ava (another voice model) it swapped pack questions for its own, announced "help is being dispatched" before the engine had decided anything, and said 2 of 11 lines word for word.
+
+`separateEars: true` opens a second session that only listens. The speaking session then hears nothing but silence, so it has nothing to react to. It costs a second session for the length of the call, and the dispatcher can no longer notice being talked over.
+
 The tests (`test/voice.test.ts`) replace the Live API with a fake socket, so `npm test` still needs no key.
 
 ## Known limits
