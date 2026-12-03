@@ -129,7 +129,16 @@ function extractAddress(text: string, lex: Lexicon): Extracted | null {
   const types = (lex.streetTypes ?? []).map(escape).join('|');
   const units = (lex.unitTypes ?? []).map(escape).join('|');
   const subunit = units ? `(?:[,\\s]+(?:${units})${E}\\.?\\s*#?\\s*[\\p{L}\\d-]+)?` : '';
-  const number = `\\d+[a-z]?${E}`;
+  const digits = `\\d+[a-z]?${E}`;
+  // A transcribed call spells the house number out ("eighty-eight Larkspur Lane"), so beside a
+  // street type a run of the lexicon's number words counts as one too. Multi-word entries and the
+  // short words for one are left out: in most lexicons those are the articles ("a", "an", "una"),
+  // and "a side street" is not an address.
+  const words = byLengthDesc(lex.numbers ?? {})
+    .filter(([w, n]) => !w.includes(' ') && !(n === 1 && w.length <= 3))
+    .map(([w]) => escape(w))
+    .join('|');
+  const number = words ? `(?:${digits}|(?:${words})(?:[-\\s]+(?:${words})){0,3}${E})` : digits;
 
   const candidates: string[] = [];
   if (types) {
@@ -139,7 +148,7 @@ function extractAddress(text: string, lex: Lexicon): Extracted | null {
     candidates.push(`${B}(?:${types})${E}(?:\\s+${WORD}){0,4}?\\s+${number}${subunit}`);
   }
   // No street type anywhere: a house number and the words after it.
-  candidates.push(`${B}${number}(?:\\s+${WORD}){1,3}`);
+  candidates.push(`${B}${digits}(?:\\s+${WORD}){1,3}`);
 
   let best: { text: string; at: number } | null = null;
   for (const source of candidates) {

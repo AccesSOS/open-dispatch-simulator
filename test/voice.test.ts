@@ -224,3 +224,70 @@ test('a refused session rejects start() with the provider reason', async () => {
   live.receive({ type: 'error', error: { code: 'invalid_api_key', message: 'Incorrect API key' } });
   await assert.rejects(started, /invalid_api_key/);
 });
+
+test('with separate ears the speaking session never hears the caller', async () => {
+  const sockets: FakeLive[] = [];
+  const events: VoiceEvent[] = [];
+  const dispatcher = new VoiceDispatcher({
+    pack,
+    apiKey: 'test-key',
+    separateEars: true,
+    spokenNotice: false,
+    callerGapMs: 5,
+    spokenGapMs: 5,
+    openingDelayMs: 0,
+    onEvent: (e) => events.push(e),
+    connect: () => {
+      const s = new FakeLive();
+      sockets.push(s);
+      return s;
+    },
+  });
+  const started = dispatcher.start();
+  assert.equal(sockets.length, 2, 'a speaking session and a listening one');
+  const [mouth, ears] = sockets as [FakeLive, FakeLive];
+  mouth.open();
+  ears.open();
+  mouth.receive({ type: 'session.started', session: { id: 'sess_mouth' } });
+  ears.receive({ type: 'session.started', session: { id: 'sess_ears' } });
+  await started;
+  await wait(10);
+  const handedBefore = mouth.handed().length;
+
+  // The caller's audio goes to the ears only; the mouth gets nothing but silence.
+  const voiced = Buffer.alloc(960);
+  for (let i = 0; i < voiced.length; i += 2) voiced.writeInt16LE(i % 4 ? 9000 : -9000, i);
+  dispatcher.sendAudio(voiced);
+  const audioOf = (s: FakeLive) => s.sent.filter((m) => m.type === 'session.input_audio.append').map((m) => String(m.audio));
+  assert.ok(audioOf(ears).includes(voiced.toString('base64')));
+  assert.ok(!audioOf(mouth).includes(voiced.toString('base64')));
+  assert.ok(audioOf(mouth).every((a) => Buffer.from(a, 'base64').every((b) => b === 0)));
+
+  // A transcript on the speaking session is not the caller; one on the listening session is.
+  mouth.receive({ type: 'session.input_transcript.delta', delta: '12 Pine Street' });
+  await wait(30);
+  assert.equal(mouth.handed().length, handedBefore);
+  ears.receive({ type: 'session.input_transcript.delta', delta: '12 Pine Street' });
+  await wait(700);
+  assert.equal(mouth.handed().length, handedBefore + 1, 'the next pack line is handed to the speaking session');
+  assert.equal(ears.handed().length, 0, 'the listening session is never handed a line');
+
+  dispatcher.close();
+  await wait(600);
+  assert.ok(mouth.closed && ears.closed);
+});
+
+test('an address is found inside a long spoken answer with the number spelled out', () => {
+  const extracting = loadPackFromFile(join(fileURLToPath(new URL('../packs', import.meta.url)), 'us-openises-emd', 'pack.json'));
+  const s = new DispatchSession(extracting);
+  s.start();
+  s.answer(
+    "This is an assistive call for Jordan Avery. I'm going to read you the address now: eighty-eight Larkspur Lane, Mill Valley, California nine four nine four one. Did you get the address",
+  );
+  assert.equal(s.result().values.location, 'eighty-eight Larkspur Lane');
+  // Articles are number words in the lexicon too; they must not start an address.
+  const t = new DispatchSession(extracting);
+  t.start();
+  t.answer('we are on a side street near the school');
+  assert.equal(t.result().values.location, undefined);
+});

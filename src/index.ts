@@ -27,6 +27,7 @@ export {
   LIVE_URL,
   SPOKEN_SIMULATION_NOTICE,
   VOICE_INSTRUCTIONS,
+  EARS_INSTRUCTIONS,
 } from './voice.js';
 export type { AudioFormat, LiveSocket, VoiceDispatcherOptions, VoiceEvent } from './voice.js';
 export type { CallScore, ScoreAxis, AxisStatus } from './score.js';
