@@ -52,6 +52,18 @@ It reads stdin, so it scripts as well as it converses:
 printf '12 Pine St\n555-0100\nchest pain\n58\nyes\nyes\nno\n' | npm run call -- us-nhtsa-emd
 ```
 
+### Hold a call by voice
+
+```bash
+cp .env.example .env    # add an OpenAI API key with access to the Live model
+npm run voice           # http://127.0.0.1:4181 — press Start call, allow the microphone
+```
+
+A voice model listens and speaks; the engine still decides every question and instruction, and
+each spoken line is checked against the pack's wording. This is the only part of the repo that
+needs a key, and every call minute is paid usage. First version — see [docs/VOICE.md](docs/VOICE.md)
+for how it works and its known limits.
+
 ### Live decision-tree demo
 
 ```bash

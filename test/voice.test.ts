@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import {
+  DispatchSession,
+  loadPackFromFile,
+  normalizeSpoken,
+  SPOKEN_SIMULATION_NOTICE,
+  VoiceDispatcher,
+} from '../src/index.js';
+import type { LiveSocket, VoiceEvent } from '../src/index.js';
+
+/**
+ * Keyless: the Live API is replaced by a fake socket, so these run in CI with
+ * no key and no spend. They pin the one promise the voice layer makes — the
+ * voice model is only ever handed the engine's own lines.
+ */
+const pack = loadPackFromFile(join(fileURLToPath(new URL('../packs', import.meta.url)), 'us-nhtsa-emd', 'pack.json'));
+
+type Handler = (arg?: unknown) => void;
+class FakeLive implements LiveSocket {
+  sent: Record<string, unknown>[] = [];
+  closed = false;
+  private handlers: Record<string, Handler> = {};
+  send(data: string): void {
+    this.sent.push(JSON.parse(data) as Record<string, unknown>);
+  }
+  close(): void {
+    this.closed = true;
+    this.handlers.close?.();
+  }
+  on(event: string, cb: Handler): void {
+    this.handlers[event] = cb;
+  }
+  open(): void {
+    this.handlers.open?.();
+  }
+  receive(msg: Record<string, unknown>): void {
+    this.handlers.message?.({ toString: () => JSON.stringify(msg) });
+  }
+  /** Lines handed to the model to say. */
+  handed(): string[] {
+    return this.sent.filter((m) => m.type === 'session.commentary.append').map((m) => String(m.content));
+  }
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function open(extra: { spokenNotice?: boolean; callerGapMs?: number; resendAfterMs?: number } = {}) {
+  const live = new FakeLive();
+  const events: VoiceEvent[] = [];
+  let url = '';
+  let headers: Record<string, string> = {};
+  const dispatcher = new VoiceDispatcher({
+    pack,
+    apiKey: 'test-key',
+    callerGapMs: 5,
+    spokenGapMs: 5,
+    openingDelayMs: 0,
+    ...extra,
+    onEvent: (e) => events.push(e),
+    connect: (u, h) => {
+      url = u;
+      headers = h;
+      return live;
+    },
+  });
+  const started = dispatcher.start();
+  live.open();
+  live.receive({ type: 'session.started', session: { id: 'sess_1' } });
+  await started;
+  return { live, events, dispatcher, url, headers };
+}
+
+/** The caller says something; the model's transcript of it arrives in fragments. */
+async function callerSays(live: FakeLive, text: string) {
+  const words = text.split(' ');
+  live.receive({ type: 'session.input_transcript.delta', delta: words.slice(0, 1).join(' ') });
+  if (words.length > 1) live.receive({ type: 'session.input_transcript.delta', delta: ` ${words.slice(1).join(' ')}` });
+  await wait(25);
+}
+
+test('the session is opened with the key, the model and an audio format', async () => {
+  const { live, url, headers, dispatcher } = await open();
+  assert.equal(url, 'wss://api.openai.com/v1/live/sessions');
+  assert.equal(headers.Authorization, 'Bearer test-key');
+  const start = live.sent[0] as { type: string; session: { model: string; instructions: string; audio: { format: { type: string; rate: number } } } };
+  assert.equal(start.type, 'session.start');
+  assert.equal(start.session.model, 'gpt-live-1.1');
+  assert.deepEqual(start.session.audio.format, { type: 'audio/pcm', rate: 24000 });
+  assert.match(start.session.instructions, /word for word/);
+  dispatcher.close();
+});
+
+test('the opening is the simulation notice, then exactly what the engine opens with', async () => {
+  const { live, dispatcher } = await open();
+  const expected = new DispatchSession(pack).start().map((u) => u.text).join(' ');
+  assert.deepEqual(live.handed(), [SPOKEN_SIMULATION_NOTICE, expected]);
+  dispatcher.close();
+
+  const quiet = await open({ spokenNotice: false });
+  assert.deepEqual(quiet.live.handed(), [expected]);
+  quiet.dispatcher.close();
+});
+
+test('every line the voice is handed is a line the engine produced, through to dispatch', async () => {
+  const { live, events, dispatcher } = await open({ spokenNotice: false });
+  const reference = new DispatchSession(pack);
+  const expected = [reference.start().map((u) => u.text).join(' ')];
+  const answers = ['12 Pine Street', '555 0100', 'my father has chest pain', 'yes', 'yes', 'no', 'sixty seven', 'yes', 'no', 'yes'];
+
+  for (let i = 0; i < 40 && !dispatcher.isDone(); i++) {
+    const said = answers[i] ?? 'yes';
+    const line = reference.answer(said).map((u) => u.text).join(' ');
+    if (line) expected.push(line);
+    await callerSays(live, said);
+  }
+
+  assert.ok(dispatcher.isDone(), 'the call reached the end of the protocol');
+  assert.deepEqual(live.handed(), expected);
+  assert.deepEqual(dispatcher.result(), reference.result());
+  const done = events.find((e) => e.type === 'done');
+  assert.ok(done && done.type === 'done' && done.result.response, 'a done event carries the response');
+  dispatcher.close();
+});
+
+test('what the model says is checked against the line it was given', async () => {
+  const { live, events, dispatcher } = await open({ spokenNotice: false });
+  const line = live.handed()[0]!;
+
+  live.receive({ type: 'session.output_transcript.delta', delta: line.toUpperCase().replace(/[.,?]/g, '') });
+  await wait(25);
+  await callerSays(live, '12 Pine Street');
+  live.receive({ type: 'session.output_transcript.delta', delta: 'Okay, got it. And what is the number there?' });
+  await wait(25);
+  live.receive({ type: 'session.output_transcript.delta', delta: 'Stay calm.' });
+  await wait(25);
+
+  const spoken = events.filter((e) => e.type === 'spoken');
+  assert.equal(spoken.length, 3);
+  assert.deepEqual(
+    spoken.map((e) => (e.type === 'spoken' ? [e.exact, e.unscripted] : null)),
+    [
+      [true, false], // same words, different case and punctuation
+      [false, false], // a paraphrase of the line it was handed
+      [false, true], // spoke with nothing pending
+    ],
+  );
+  dispatcher.close();
+});
+
+test('a line the voice skips is reported as not said', async () => {
+  const { live, events, dispatcher } = await open();
+  const [, greeting] = live.handed();
+  live.receive({ type: 'session.output_transcript.delta', delta: greeting! });
+  await wait(25);
+  const spoken = events.filter((e) => e.type === 'spoken');
+  assert.deepEqual(
+    spoken.map((e) => (e.type === 'spoken' ? [e.expected, e.heard, e.exact] : null)),
+    [
+      [SPOKEN_SIMULATION_NOTICE, '', false],
+      [greeting, greeting, true],
+    ],
+  );
+  dispatcher.close();
+});
+
+test('the dispatcher hearing its own line is not taken as the caller', async () => {
+  const { live, dispatcher } = await open({ spokenNotice: false });
+  const before = live.handed().length;
+  const echo = normalizeSpoken(live.handed()[0]!).split(' ').slice(0, 6).join(' ');
+  await callerSays(live, echo);
+  assert.equal(live.handed().length, before, 'an echo does not answer the question');
+  dispatcher.close();
+});
+
+test('a pause in the transcript is not the end of the turn while the caller is still speaking', async () => {
+  const { live, dispatcher } = await open({ spokenNotice: false, callerGapMs: 40 });
+  const before = live.handed().length;
+  const loud = Buffer.alloc(960);
+  for (let i = 0; i < loud.length; i += 2) loud.writeInt16LE(i % 4 ? 6000 : -6000, i);
+
+  live.receive({ type: 'session.input_transcript.delta', delta: 'five five five' });
+  for (let i = 0; i < 6; i++) {
+    dispatcher.sendAudio(loud); // still talking: the transcriber is just behind
+    await wait(20);
+  }
+  assert.equal(live.handed().length, before, 'no line while the caller is mid-answer');
+  live.receive({ type: 'session.input_transcript.delta', delta: ' zero one zero zero' });
+  await wait(120);
+  assert.equal(live.handed().length, before + 1, 'one line once they are quiet');
+  assert.match(dispatcher.result().transcript.at(-2)?.text ?? '', /five five five zero one zero zero/);
+  dispatcher.close();
+});
+
+test('a line the voice never starts is handed over once more', async () => {
+  const { live, events, dispatcher } = await open({ spokenNotice: false, resendAfterMs: 20 });
+  const line = live.handed()[0]!;
+  await wait(60);
+  assert.deepEqual(live.handed(), [line, line]);
+  assert.ok(events.some((e) => e.type === 'resent'));
+  await wait(60);
+  assert.equal(live.handed().length, 2, 'only once');
+  dispatcher.close();
+});
+
+test('caller audio is forwarded, and quiet is filled with silence', async () => {
+  const { live, dispatcher } = await open({ spokenNotice: false });
+  dispatcher.sendAudio(Buffer.alloc(960, 1));
+  await wait(120);
+  const audio = live.sent.filter((m) => m.type === 'session.input_audio.append').map((m) => Buffer.from(String(m.audio), 'base64'));
+  assert.ok(audio.some((b) => b.length === 960 && b[0] === 1), 'the caller chunk went through');
+  assert.ok(audio.some((b) => b.every((x) => x === 0)), 'silence was sent while the caller was quiet');
+  dispatcher.close();
+  assert.ok(live.sent.some((m) => m.type === 'session.close'));
+});
+
+test('a refused session rejects start() with the provider reason', async () => {
+  const live = new FakeLive();
+  const dispatcher = new VoiceDispatcher({ pack, apiKey: 'bad', connect: () => live });
+  const started = dispatcher.start();
+  live.open();
+  live.receive({ type: 'error', error: { code: 'invalid_api_key', message: 'Incorrect API key' } });
+  await assert.rejects(started, /invalid_api_key/);
+});

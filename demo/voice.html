@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Dispatch Simulator — Voice call</title>
+<style>
+  :root { --jet: #333333; --amaranth: #DF4154; --ash: #D8D8D8; --smoke: #F5F5F5; --police: #0084FF; --success: #1E8449; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--jet); background: var(--smoke); min-height: 100vh; display: flex; flex-direction: column; }
+  .banner { background: var(--amaranth); color: #fff; font-size: 13px; font-weight: 700; text-align: center; padding: 6px 10px; }
+  header { background: #fff; border-bottom: 2px solid var(--ash); padding: 12px 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  h1 { font-size: 16px; font-weight: 800; }
+  .controls { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  label { font-size: 13px; font-weight: 600; }
+  button, select { font: inherit; font-weight: 700; font-size: 14px; border: 1.5px solid var(--jet); background: #fff; color: var(--jet); border-radius: 6px; padding: 7px 14px; cursor: pointer; }
+  button.primary { background: var(--jet); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible, select:focus-visible { outline: 3px solid var(--police); outline-offset: 2px; }
+  main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 0; min-height: 0; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  .transcript { padding: 16px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+  .msg { max-width: 80%; padding: 9px 12px; border-radius: 10px; font-size: 15px; line-height: 1.4; }
+  .msg .who { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; opacity: .75; margin-bottom: 2px; }
+  .msg.dispatcher { background: #fff; border: 1px solid var(--ash); align-self: flex-start; }
+  .msg.caller { background: var(--police); color: #fff; align-self: flex-end; }
+  .msg.interim { opacity: .65; }
+  aside { background: #fff; border-left: 2px solid var(--ash); padding: 16px; font-size: 13.5px; line-height: 1.45; overflow-y: auto; }
+  aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; margin: 14px 0 6px; }
+  aside h2:first-child { margin-top: 0; }
+  #status { font-weight: 700; }
+  .ok { color: var(--success); }
+  .bad { color: var(--amaranth); }
+  ul { padding-left: 18px; }
+  li { margin-bottom: 4px; }
+  .said { font-size: 12.5px; border-top: 1px solid var(--ash); padding: 6px 0; }
+</style>
+</head>
+<body>
+<div class="banner">SIMULATION ONLY — this is not a real emergency service. In a real emergency, call your local emergency number.</div>
+<header>
+  <h1>Voice call with the simulated dispatcher</h1>
+  <div class="controls">
+    <label for="pack">Pack</label>
+    <select id="pack"></select>
+    <button id="start" class="primary">Start call</button>
+    <button id="end" disabled>End call</button>
+  </div>
+</header>
+<main>
+  <section class="transcript" id="transcript" aria-live="polite" aria-label="Call transcript"></section>
+  <aside>
+    <h2>Status</h2>
+    <p id="status" role="status">Not connected. Press “Start call” and allow the microphone.</p>
+    <h2>Result</h2>
+    <p id="result">The protocol and response appear here when the dispatcher has decided.</p>
+    <h2>Did the voice say the pack's words?</h2>
+    <p id="fidelity">Each line the dispatcher is given is compared with what the voice actually said.</p>
+    <div id="said"></div>
+    <h2>Tips</h2>
+    <ul>
+      <li>Use headphones, so the dispatcher does not hear its own voice.</li>
+      <li>Answer one question at a time and pause when you finish.</li>
+      <li>Every minute of a call is paid usage on your OpenAI key.</li>
+    </ul>
+  </aside>
+</main>
+<script>
+const RATE = 24000;
+const $ = (id) => document.getElementById(id);
+const transcript = $('transcript');
+let ws = null, ctx = null, mic = null, node = null, playAt = 0, interim = null;
+let lines = 0, exact = 0, unscripted = 0;
+
+fetch('/packs').then((r) => r.json()).then((d) => {
+  for (const id of d.packs) {
+    const o = document.createElement('option');
+    o.value = id; o.textContent = id; o.selected = id === d.default;
+    $('pack').appendChild(o);
+  }
+});
+
+const status = (text, cls) => { $('status').textContent = text; $('status').className = cls || ''; };
+
+function bubble(role, text, isInterim) {
+  if (role === 'caller' && interim) { interim.remove(); interim = null; }
+  const el = document.createElement('div');
+  el.className = `msg ${role}${isInterim ? ' interim' : ''}`;
+  const who = document.createElement('span');
+  who.className = 'who';
+  who.textContent = role === 'dispatcher' ? 'Dispatcher' : 'You';
+  el.append(who, document.createTextNode(text));
+  transcript.appendChild(el);
+  transcript.scrollTop = transcript.scrollHeight;
+  if (isInterim) interim = el;
+}
+
+// The microphone, as 16-bit PCM chunks at 24 kHz.
+const worklet = `
+class Mic extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Int16Array(1200); this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) for (let i = 0; i < ch.length; i++) {
+      const s = Math.max(-1, Math.min(1, ch[i]));
+      this.buf[this.n++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice(0).buffer); this.n = 0; }
+    }
+    return true;
+  }
+}
+registerProcessor('mic', Mic);`;
+
+function play(buffer) {
+  const pcm = new Int16Array(buffer);
+  if (!pcm.length || !ctx) return;
+  const audio = ctx.createBuffer(1, pcm.length, RATE);
+  const out = audio.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 0x8000;
+  const src = ctx.createBufferSource();
+  src.buffer = audio;
+  src.connect(ctx.destination);
+  playAt = Math.max(playAt, ctx.currentTime + 0.05);
+  src.start(playAt);
+  playAt += audio.duration;
+}
+
+function onEvent(e) {
+  if (e.type === 'ready') status('Connected. The dispatcher is answering.', 'ok');
+  else if (e.type === 'transcript') bubble(e.role, e.text, !e.final);
+  else if (e.type === 'spoken') {
+    lines++; if (e.exact) exact++; if (e.unscripted) unscripted++;
+    $('fidelity').textContent = `${exact} of ${lines} lines said word for word` + (unscripted ? `, ${unscripted} said without a line from the pack` : '') + '.';
+    if (!e.exact) {
+      const d = document.createElement('div');
+      d.className = 'said';
+      d.textContent = e.unscripted ? `Not from the pack: “${e.heard}”` : !e.heard ? `Not said: “${e.expected}”` : `Given: “${e.expected}” — said: “${e.heard}”`;
+      $('said').appendChild(d);
+    }
+  } else if (e.type === 'done') {
+    $('result').textContent = `Protocol ${e.result.protocolId ?? '(none)'}, determinant ${e.result.determinantId ?? '(none)'}, response ${e.result.response ?? '(none)'}.`;
+    status('The dispatcher has finished the protocol. You can end the call.', 'ok');
+  } else if (e.type === 'error') status(`Error: ${e.message}`, 'bad');
+  else if (e.type === 'closed') status('Call ended.', '');
+}
+
+async function start() {
+  $('start').disabled = true;
+  transcript.textContent = ''; $('said').textContent = ''; lines = exact = unscripted = 0;
+  status('Asking for the microphone…');
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  } catch (err) {
+    status('The microphone was not allowed, so the call cannot start.', 'bad');
+    $('start').disabled = false;
+    return;
+  }
+  ctx = new AudioContext({ sampleRate: RATE });
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: 'application/javascript' })));
+  node = new AudioWorkletNode(ctx, 'mic');
+  ctx.createMediaStreamSource(mic).connect(node);
+  playAt = 0;
+
+  ws = new WebSocket(`ws://${location.host}/call?pack=${encodeURIComponent($('pack').value)}`);
+  ws.binaryType = 'arraybuffer';
+  node.port.onmessage = (m) => { if (ws && ws.readyState === 1) ws.send(m.data); };
+  ws.onopen = () => { status('Connecting to the voice model…'); $('end').disabled = false; };
+  ws.onmessage = (m) => (typeof m.data === 'string' ? onEvent(JSON.parse(m.data)) : play(m.data));
+  ws.onclose = () => end(true);
+}
+
+function end(fromServer) {
+  if (ws && !fromServer) ws.close();
+  ws = null;
+  if (mic) mic.getTracks().forEach((t) => t.stop());
+  if (ctx) ctx.close();
+  mic = ctx = node = null;
+  $('start').disabled = false; $('end').disabled = true;
+  if ($('status').className !== 'bad') status('Call ended. The call was saved under voice-calls/.', '');
+}
+
+$('start').onclick = start;
+$('end').onclick = () => end(false);
+</script>
+</body>
+</html>

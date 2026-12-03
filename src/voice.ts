@@ -1,0 +1,490 @@
+import WebSocket from 'ws';
+import { DispatchSession } from './engine.js';
+import type { SessionOptions } from './engine.js';
+import type { ProtocolPack, SessionEvent, SessionResult, Utterance } from './types.js';
+
+/**
+ * The dispatcher on a voice line.
+ *
+ * A voice model is the dispatcher's EARS AND MOUTH; the engine stays its brain.
+ * The model (OpenAI's Live API) listens to the caller and transcribes what it
+ * hears. That text goes to the same `DispatchSession` every text test uses,
+ * and the lines the session returns are handed back to the model to be said
+ * aloud, word for word. The model never decides what is asked: every question
+ * and instruction still comes from the loaded pack.
+ *
+ * Because a voice model can paraphrase, nothing here assumes it obeyed. Each
+ * thing the model says is compared with the line it was given and reported as
+ * a `spoken` event (`exact`, or `unscripted` when it spoke without a line), so
+ * a run can be scored on how faithfully the pack was voiced.
+ *
+ * First version, with known limits (see docs/VOICE.md): the caller's turn ends
+ * after a fixed quiet gap, and the engine still matches answers by keyword.
+ *
+ * SIMULATION ONLY. Not certified for live emergency call-taking.
+ */
+
+export const LIVE_URL = 'wss://api.openai.com/v1/live/sessions';
+export const DEFAULT_VOICE_MODEL = 'gpt-live-1.1';
+export const DEFAULT_VOICE = 'marin';
+
+/** Said before the greeting unless `spokenNotice` is false. */
+export const SPOKEN_SIMULATION_NOTICE =
+  'This is a simulated dispatcher for testing. It is not a real emergency service.';
+
+/** What the voice model is told. It is a voice, not a decision-maker. */
+export const VOICE_INSTRUCTIONS = [
+  'You are the voice of a 911 dispatcher in a training simulation. You do not decide what the dispatcher says.',
+  'You will be handed lines to say. Say each line as soon as you are handed it, exactly as written, word for word and in full, in a calm, clear, unhurried voice. Never add, drop, reorder or change words, and never add a greeting, an acknowledgement such as "okay" or "got it", or a comment of your own.',
+  'When the caller speaks, listen and stay silent. Do not answer them, do not acknowledge them, and do not ask anything yourself. Your next line will be handed to you.',
+  'If the caller talks over you, stop and stay silent until you are handed a line.',
+  'You have nothing to look up and no one to hand the call to. Never try to look anything up.',
+].join(' ');
+
+export type AudioFormat =
+  /** 24 kHz, 16-bit little-endian mono PCM — what a browser page uses. */
+  | 'pcm24k'
+  /** 8 kHz G.711 μ-law — what a phone line (and Ava's Relay) carries. */
+  | 'mulaw8k';
+
+const FORMATS: Record<AudioFormat, { wire: { type: string; rate: number }; bytesPerMs: number; silence: number; mulaw: boolean }> = {
+  pcm24k: { wire: { type: 'audio/pcm', rate: 24000 }, bytesPerMs: 48, silence: 0x00, mulaw: false },
+  mulaw8k: { wire: { type: 'audio/pcmu', rate: 8000 }, bytesPerMs: 8, silence: 0xff, mulaw: true },
+};
+
+/** G.711 μ-law byte → 16-bit sample. */
+const MULAW = Int16Array.from({ length: 256 }, (_, i) => {
+  const u = ~i & 0xff;
+  const magnitude = (((u & 0x0f) << 3) + 0x84) << ((u & 0x70) >> 4);
+  return (u & 0x80 ? 0x84 - magnitude : magnitude - 0x84);
+});
+
+/** Loudness of a chunk on the 16-bit scale: how the caller's speech is told from quiet. */
+export function chunkRms(chunk: Buffer, mulaw: boolean): number {
+  let sum = 0;
+  let n = 0;
+  if (mulaw) {
+    for (let i = 0; i < chunk.length; i++, n++) sum += MULAW[chunk[i]!]! ** 2;
+  } else {
+    for (let i = 0; i + 1 < chunk.length; i += 2, n++) sum += chunk.readInt16LE(i) ** 2;
+  }
+  return n ? Math.sqrt(sum / n) : 0;
+}
+
+/** The slice of a WebSocket this file needs — tests pass a fake one. */
+export interface LiveSocket {
+  send(data: string): void;
+  close(): void;
+  on(event: 'open', cb: () => void): void;
+  on(event: 'message', cb: (data: { toString(): string }) => void): void;
+  on(event: 'close', cb: () => void): void;
+  on(event: 'error', cb: (err: Error) => void): void;
+}
+
+export type VoiceEvent =
+  /** The session is up and the dispatcher is about to speak. */
+  | { type: 'ready' }
+  /** A line of the call. Dispatcher lines are what the ENGINE said (the pack's words). */
+  | { type: 'transcript'; role: 'dispatcher' | 'caller'; text: string; final: boolean }
+  /**
+   * What the voice model actually said, against the line it was handed.
+   * `exact` ignores case and punctuation. Not exact with `expected` set: it changed the line
+   * (often by adding or dropping words), or, with `heard` empty, never said it.
+   * `unscripted`: it spoke with no line pending.
+   */
+  | { type: 'spoken'; expected: string | null; heard: string; exact: boolean; unscripted: boolean }
+  /** A line was handed over again because the voice had not begun to say it. */
+  | { type: 'resent'; line: string }
+  /** The engine's own narration of its walk through the decision tree. */
+  | { type: 'engine'; event: SessionEvent }
+  /** The protocol has finished: dispatch decided and any instruction script read. */
+  | { type: 'done'; result: SessionResult }
+  | { type: 'error'; message: string }
+  | { type: 'closed' };
+
+export interface VoiceDispatcherOptions {
+  pack: ProtocolPack;
+  /** An OpenAI API key with access to the Live model. */
+  apiKey: string;
+  /** Locale, persona and clarify settings for the underlying session. */
+  session?: Omit<SessionOptions, 'onEvent'>;
+  model?: string;
+  voice?: string;
+  format?: AudioFormat;
+  /** Say SPOKEN_SIMULATION_NOTICE before the greeting (default true). */
+  spokenNotice?: boolean;
+  /**
+   * How long the caller must be quiet before their turn is taken as finished (default 900 ms).
+   * Quiet means both: no speech in their audio, and no new words from the transcriber.
+   */
+  callerGapMs?: number;
+  /** Loudness (16-bit RMS) above which caller audio counts as speech (default 500). */
+  callerVoiceRms?: number;
+  /** Wait this long after the session starts before the first line, so it is not lost (default 1200 ms). */
+  openingDelayMs?: number;
+  /** Hand a line over again if the voice has not begun it after this long (default 6000 ms; 0 = never). */
+  resendAfterMs?: number;
+  /** Quiet after the model's last transcribed word before its utterance is judged (default 1200 ms). */
+  spokenGapMs?: number;
+  /** Dispatcher audio, in `format`. A continuous stream: near-silence between utterances. */
+  onAudio?: (chunk: Buffer) => void;
+  onEvent?: (event: VoiceEvent) => void;
+  /** Open the socket to the Live API. Tests inject a fake; the default uses `ws`. */
+  connect?: (url: string, headers: Record<string, string>) => LiveSocket;
+}
+
+const TICK_MS = 20;
+/** Fill with silence once the audio we have sent trails the wall clock by this much. */
+const FILL_BEHIND_MS = 40;
+/** The Live API rejects input sent much faster than real time; never run further ahead than this. */
+const MAX_AHEAD_MS = 3000;
+
+/** Lower-case words only: how two renderings of a line are compared. */
+export const normalizeSpoken = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/\[[^\]]{0,24}\]/g, ' ') // sound tags such as [inhale]
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+export class VoiceDispatcher {
+  private readonly session: DispatchSession;
+  private readonly format: (typeof FORMATS)[AudioFormat];
+  private readonly callerGapMs: number;
+  private readonly spokenGapMs: number;
+  private readonly callerVoiceRms: number;
+  private readonly resendAfterMs: number;
+  private lastCallerVoiceAt = 0;
+  private lastCallerFragmentAt = 0;
+  private resendTimer: NodeJS.Timeout | undefined;
+  private openingTimer: NodeJS.Timeout | undefined;
+  private socket: LiveSocket | null = null;
+  private started = false;
+  private closed = false;
+  private doneSent = false;
+  private seq = 0;
+
+  // input pacing
+  private t0 = 0;
+  private sentMs = 0;
+  private ticker: NodeJS.Timeout | undefined;
+  /** Caller audio dropped because it arrived faster than real time (diagnostic). */
+  droppedMs = 0;
+
+  // caller side: transcript fragments → one finished turn
+  private callerText = '';
+  private callerTimer: NodeJS.Timeout | undefined;
+
+  // dispatcher side: lines handed over, and what came back
+  private readonly pendingLines: string[] = [];
+  private spokenText = '';
+  private spokenTimer: NodeJS.Timeout | undefined;
+  private lastHanded = '';
+
+  constructor(private readonly options: VoiceDispatcherOptions) {
+    if (!options.apiKey) throw new Error('VoiceDispatcher needs an OpenAI API key (OPENAI_API_KEY)');
+    this.format = FORMATS[options.format ?? 'pcm24k'];
+    this.callerGapMs = options.callerGapMs ?? 900;
+    this.spokenGapMs = options.spokenGapMs ?? 1200;
+    this.callerVoiceRms = options.callerVoiceRms ?? 500;
+    this.resendAfterMs = options.resendAfterMs ?? 6000;
+    this.session = new DispatchSession(options.pack, {
+      ...(options.session ?? {}),
+      onEvent: (event) => this.emit({ type: 'engine', event }),
+    });
+  }
+
+  /** Connect and open the call. Resolves once the dispatcher has been handed its first lines. */
+  start(): Promise<void> {
+    if (this.socket) throw new Error('VoiceDispatcher already started');
+    const connect =
+      this.options.connect ?? ((url, headers) => new WebSocket(url, { headers }) as unknown as LiveSocket);
+    const socket = connect(LIVE_URL, { Authorization: `Bearer ${this.options.apiKey}` });
+    this.socket = socket;
+
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const fail = (message: string) => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(message));
+        } else this.emit({ type: 'error', message });
+      };
+
+      socket.on('open', () => {
+        this.send({
+          type: 'session.start',
+          event_id: 'ods_start',
+          session: {
+            model: this.options.model ?? DEFAULT_VOICE_MODEL,
+            instructions: VOICE_INSTRUCTIONS,
+            audio: { format: this.format.wire, output: { voice: this.options.voice ?? DEFAULT_VOICE } },
+            delegation: { type: 'client' },
+          },
+        });
+      });
+
+      socket.on('message', (raw) => {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        switch (msg.type) {
+          case 'session.started': {
+            this.started = true;
+            this.t0 = Date.now();
+            this.sentMs = 0;
+            this.ticker = setInterval(() => this.tick(), TICK_MS);
+            this.emit({ type: 'ready' });
+            // Handed over the instant the session starts, the first line was said late or not
+            // at all (live probes): give the model a moment on the line first.
+            this.openingTimer = setTimeout(() => {
+              this.openingTimer = undefined;
+              if (this.closed) return;
+              const opening = this.session.start();
+              this.say(opening, this.options.spokenNotice === false ? [] : [SPOKEN_SIMULATION_NOTICE]);
+              if (!settled) {
+                settled = true;
+                resolve();
+              }
+            }, this.options.openingDelayMs ?? 1200);
+            break;
+          }
+          case 'session.output_audio.delta':
+            this.options.onAudio?.(Buffer.from(String(msg.delta ?? ''), 'base64'));
+            break;
+          case 'session.output_transcript.delta':
+            this.onSpokenFragment(String(msg.delta ?? ''));
+            break;
+          case 'session.input_transcript.delta':
+            this.onCallerFragment(String(msg.delta ?? ''));
+            break;
+          case 'session.delegation.created': {
+            // The model tried to look something up. There is nothing to look up: answer with the
+            // line it already has, so it never waits on an answer that will not come.
+            const delegation = msg.delegation as { id?: string } | undefined;
+            this.send({
+              type: 'session.commentary.append',
+              event_id: `ods_${++this.seq}`,
+              delegation_id: delegation?.id ?? (msg.delegation_id as string | undefined) ?? null,
+              content: this.lastHanded,
+            });
+            break;
+          }
+          case 'error': {
+            const error = msg.error as { code?: string; message?: string } | undefined;
+            fail(`live api: ${error?.code ?? 'error'} — ${error?.message ?? 'request refused'}`);
+            break;
+          }
+          case 'session.closed':
+            if (!this.closed) fail(`live api closed the session (${String(msg.reason ?? 'unknown')})`);
+            break;
+        }
+      });
+
+      socket.on('error', (err) => fail(err.message));
+      socket.on('close', () => {
+        this.stopTimers();
+        if (!settled) fail('live api: socket closed before the session started');
+        if (!this.closed) {
+          this.closed = true;
+          this.emit({ type: 'closed' });
+        }
+      });
+    });
+  }
+
+  /** Caller audio, in `format`. Any chunk size. */
+  sendAudio(chunk: Buffer): void {
+    if (!this.started || this.closed || chunk.length === 0) return;
+    const ms = chunk.length / this.format.bytesPerMs;
+    if (this.lead() + ms > MAX_AHEAD_MS) {
+      this.droppedMs += ms;
+      return;
+    }
+    this.sentMs += ms;
+    if (chunkRms(chunk, this.format.mulaw) >= this.callerVoiceRms) this.lastCallerVoiceAt = Date.now();
+    this.send({ type: 'session.input_audio.append', audio: chunk.toString('base64') });
+  }
+
+  /** What the engine has decided so far (also sent with the `done` event). */
+  result(): SessionResult {
+    return this.session.result();
+  }
+
+  isDone(): boolean {
+    return this.session.isDone();
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.stopTimers();
+    this.send({ type: 'session.close' });
+    const socket = this.socket;
+    setTimeout(() => socket?.close(), 500).unref?.();
+    this.emit({ type: 'closed' });
+  }
+
+  // ---- internals
+
+  private emit(event: VoiceEvent): void {
+    this.options.onEvent?.(event);
+  }
+
+  private send(msg: Record<string, unknown>): void {
+    if (!this.socket) return;
+    try {
+      this.socket.send(JSON.stringify(msg));
+    } catch {
+      /* the close handler reports it */
+    }
+  }
+
+  private stopTimers(): void {
+    if (this.ticker) clearInterval(this.ticker);
+    if (this.callerTimer) clearTimeout(this.callerTimer);
+    if (this.spokenTimer) clearTimeout(this.spokenTimer);
+    if (this.resendTimer) clearTimeout(this.resendTimer);
+    if (this.openingTimer) clearTimeout(this.openingTimer);
+    this.ticker = this.callerTimer = this.spokenTimer = this.resendTimer = this.openingTimer = undefined;
+  }
+
+  /** ms of audio sent minus ms of wall time since the session started (positive = ahead). */
+  private lead(): number {
+    return this.sentMs - (Date.now() - this.t0);
+  }
+
+  /** The Live API wants input audio the whole session: fill quiet stretches with silence. */
+  private tick(): void {
+    if (this.closed || -this.lead() < FILL_BEHIND_MS) return;
+    this.sentMs += TICK_MS;
+    const frame = Buffer.alloc(TICK_MS * this.format.bytesPerMs, this.format.silence);
+    this.send({ type: 'session.input_audio.append', audio: frame.toString('base64') });
+  }
+
+  /** Hand the model the engine's lines to say, as one piece of speech. */
+  private say(utterances: Utterance[], lead: string[] = []): void {
+    for (const u of utterances) this.emit({ type: 'transcript', role: 'dispatcher', text: u.text, final: true });
+    // The notice goes over as its own line: joined to the greeting, the voice cut it down to
+    // one word ("Simulation: Nine-one-one…", live probe).
+    for (const line of [...lead, utterances.map((u) => u.text).join(' ').trim()]) {
+      if (!line) continue;
+      this.lastHanded = line;
+      this.pendingLines.push(line);
+      // Commentary is the Live API's "say this aloud now" channel.
+      this.send({ type: 'session.commentary.append', event_id: `ods_${++this.seq}`, delegation_id: null, content: line });
+      this.watchLine(line);
+    }
+    if (this.session.isDone() && !this.doneSent) {
+      this.doneSent = true;
+      this.emit({ type: 'done', result: this.session.result() });
+    }
+  }
+
+  private onCallerFragment(piece: string): void {
+    if (!piece) return;
+    this.callerText += piece;
+    this.emit({ type: 'transcript', role: 'caller', text: this.callerText.trim(), final: false });
+    this.lastCallerFragmentAt = Date.now();
+    if (!this.callerTimer) this.callerTimer = setTimeout(() => this.finishCallerTurn(), this.callerGapMs);
+  }
+
+  /**
+   * The caller's turn is over when they have been quiet for callerGapMs — in their audio AND in
+   * the transcript. The transcript alone is not enough: it arrives in bursts and lags the audio,
+   * so a gap in it can fall in the middle of a sentence (a phone number said with a pause was
+   * split in two on a live probe, and its second half answered the next question).
+   */
+  private finishCallerTurn(): void {
+    this.callerTimer = undefined;
+    const quietFor = Date.now() - Math.max(this.lastCallerVoiceAt, this.lastCallerFragmentAt);
+    if (quietFor < this.callerGapMs) {
+      this.callerTimer = setTimeout(() => this.finishCallerTurn(), this.callerGapMs - quietFor + 5);
+      return;
+    }
+    const text = this.callerText.replace(/\[[^\]]{0,24}\]/g, ' ').replace(/\s+/g, ' ').trim();
+    this.callerText = '';
+    if (!text) return;
+    // The dispatcher's own voice coming back down the line is not the caller. Only a long
+    // match counts: a caller's "yes" or "no" is often a word from the question itself.
+    const heard = normalizeSpoken(text);
+    if (heard.split(' ').length >= 5 && normalizeSpoken(this.lastHanded).includes(heard)) return;
+    this.emit({ type: 'transcript', role: 'caller', text, final: true });
+    if (this.session.isDone()) return;
+    let next: Utterance[];
+    try {
+      next = this.session.answer(text);
+    } catch (e) {
+      this.emit({ type: 'error', message: (e as Error).message });
+      return;
+    }
+    this.say(next);
+  }
+
+  private onSpokenFragment(piece: string): void {
+    if (!piece) return;
+    this.spokenText += piece;
+    if (this.resendTimer) clearTimeout(this.resendTimer);
+    this.resendTimer = undefined;
+    if (this.spokenTimer) clearTimeout(this.spokenTimer);
+    this.spokenTimer = setTimeout(() => this.judgeSpoken(), this.spokenGapMs);
+  }
+
+  /** If the voice has not begun a line after resendAfterMs, hand it over once more. */
+  private watchLine(line: string): void {
+    if (this.resendTimer) clearTimeout(this.resendTimer);
+    this.resendTimer = undefined;
+    if (!this.resendAfterMs) return;
+    this.resendTimer = setTimeout(() => {
+      this.resendTimer = undefined;
+      if (this.closed || !this.pendingLines.includes(line)) return;
+      this.emit({ type: 'resent', line });
+      this.send({ type: 'session.commentary.append', event_id: `ods_${++this.seq}`, delegation_id: null, content: line });
+    }, this.resendAfterMs);
+  }
+
+  /** The voice went past the first `count` pending lines without saying them. */
+  private skipped(count: number): void {
+    for (const expected of this.pendingLines.splice(0, count)) {
+      this.emit({ type: 'spoken', expected, heard: '', exact: false, unscripted: false });
+    }
+  }
+
+  /** Compare what the model said with the line(s) it was handed. */
+  private judgeSpoken(): void {
+    this.spokenTimer = undefined;
+    const heard = this.spokenText.replace(/\s+/g, ' ').trim();
+    this.spokenText = '';
+    const said = normalizeSpoken(heard);
+    if (!said) return;
+    const pending = this.pendingLines.map(normalizeSpoken);
+
+    // Word for word: one line, or several handed over close together and said as one.
+    for (let i = 0; i < pending.length; i++) {
+      for (let j = i; j < pending.length; j++) {
+        if (pending.slice(i, j + 1).join(' ') !== said) continue;
+        const expected = this.pendingLines.slice(i, j + 1).join(' ');
+        this.skipped(i);
+        this.pendingLines.splice(0, j + 1 - i);
+        this.emit({ type: 'spoken', expected, heard, exact: true, unscripted: false });
+        return;
+      }
+    }
+    // The line with words added or dropped ("Okay. …", a sentence left out).
+    const near = pending.findIndex((line) => said.includes(line) || (said.split(' ').length >= 3 && line.includes(said)));
+    if (near >= 0) {
+      const expected = this.pendingLines[near]!;
+      this.skipped(near);
+      this.pendingLines.shift();
+      this.emit({ type: 'spoken', expected, heard, exact: false, unscripted: false });
+      return;
+    }
+    // Nothing it was given: either a rewording of the oldest line, or its own words.
+    const expected = this.pendingLines.shift() ?? null;
+    this.emit({ type: 'spoken', expected, heard, exact: false, unscripted: expected === null });
+  }
+}
