@@ -18,6 +18,16 @@ export { diffPacks } from './diff.js';
 export { scoreCall } from './score.js';
 export { createDispatchServer, ENDPOINTS, SIMULATION_NOTICE } from './server.js';
 export type { ServerOptions } from './server.js';
+export {
+  VoiceDispatcher,
+  normalizeSpoken,
+  DEFAULT_VOICE,
+  DEFAULT_VOICE_MODEL,
+  LIVE_URL,
+  SPOKEN_SIMULATION_NOTICE,
+  VOICE_INSTRUCTIONS,
+} from './voice.js';
+export type { AudioFormat, LiveSocket, VoiceDispatcherOptions, VoiceEvent } from './voice.js';
 export type { CallScore, ScoreAxis, AxisStatus } from './score.js';
 export type { PackDiffResult, ProtocolPairDiff, CaseEntryDiff, SetDiff, DiffOptions } from './diff.js';
 export type {

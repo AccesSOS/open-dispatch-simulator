@@ -7,3 +7,5 @@ packs-private/
 .DS_Store
 # Real-call case files for replay validation — never committed. See docs/REPLAY.md.
 replay-private/
+# Records of local voice calls (npm run voice) — transcripts of whatever was said into the mic.
+voice-calls/
