@@ -21,6 +21,7 @@ export type { ServerOptions } from './server.js';
 export {
   VoiceDispatcher,
   normalizeSpoken,
+  chunkRms,
   DEFAULT_VOICE,
   DEFAULT_VOICE_MODEL,
   LIVE_URL,

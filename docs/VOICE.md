@@ -35,6 +35,8 @@ Open <http://127.0.0.1:4181>, pick a pack, press **Start call** and allow the mi
 
 Options: `npm run voice -- --pack us-nj-emd --port 4181 --no-notice`. `--no-notice` skips the spoken "this is a simulated dispatcher" line.
 
+The dispatcher speaks in the `cedar` voice by default; set `ODS_VOICE` in `.env` to pick another (`ash`, `echo`, `ballad`, `verse` and `sage` were all accepted by `gpt-live-1.1`). The default is deliberately not `marin`, the voice accesSOS's Ava uses, so the two are easy to tell apart when they are on a call together.
+
 **Cost.** Every minute of a call is paid usage on the key. Never commit a key: `.env` is git-ignored, and the repository rejects pushes that contain one.
 
 ## The record of each call

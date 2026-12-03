@@ -26,7 +26,9 @@ import type { ProtocolPack, SessionEvent, SessionResult, Utterance } from './typ
 
 export const LIVE_URL = 'wss://api.openai.com/v1/live/sessions';
 export const DEFAULT_VOICE_MODEL = 'gpt-live-1.1';
-export const DEFAULT_VOICE = 'marin';
+/** Deliberately not "marin": that is the voice accesSOS's Ava uses, and on a recording of the two
+ *  talking the dispatcher must be easy to tell apart. */
+export const DEFAULT_VOICE = 'cedar';
 
 /** Said before the greeting unless `spokenNotice` is false. */
 export const SPOKEN_SIMULATION_NOTICE =
