@@ -47,7 +47,7 @@ class FakeLive implements LiveSocket {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function open(extra: { spokenNotice?: boolean; callerGapMs?: number; resendAfterMs?: number } = {}) {
+async function open(extra: { spokenNotice?: boolean; callerGapMs?: number; transcriptSettleMs?: number; resendAfterMs?: number } = {}) {
   const live = new FakeLive();
   const events: VoiceEvent[] = [];
   let url = '';
@@ -313,4 +313,18 @@ test('a caller who starts over the dispatcher and breaks off is not taken at the
   assert.match((finals[0] as { text: string }).text, /12 Oak Street/);
   assert.equal(live.handed().length, before + 1);
   dispatcher.close();
+});
+
+test('once the caller is quiet, the reply does not wait a whole gap again for the late transcript', async () => {
+  const { live, dispatcher } = await open({ spokenNotice: false, callerGapMs: 300, transcriptSettleMs: 40 });
+  const before = live.handed().length;
+  const loud = Buffer.alloc(960);
+  for (let i = 0; i < loud.length; i += 2) loud.writeInt16LE(i % 4 ? 6000 : -6000, i);
+  dispatcher.sendAudio(loud); // they speak, then stop
+  await wait(250);
+  live.receive({ type: 'session.input_transcript.delta', delta: '12 Oak Street' }); // the transcript, late
+  await wait(150); // 400 ms after the audio, 150 ms after the words: under gap + gap (600)
+  const handed = live.handed().length;
+  dispatcher.close();
+  assert.equal(handed, before + 1);
 });

@@ -138,6 +138,13 @@ export interface VoiceDispatcherOptions {
    * Quiet means both: no speech in their audio, and no new words from the transcriber.
    */
   callerGapMs?: number;
+  /**
+   * Once the caller's audio has been quiet for callerGapMs, how long to wait after the
+   * transcriber's last words for any more (default 500 ms, never more than callerGapMs).
+   * The transcript trails the audio by about a second: waiting a whole callerGapMs again
+   * after it added that second to every reply.
+   */
+  transcriptSettleMs?: number;
   /** Loudness (16-bit RMS) above which caller audio counts as speech (default 500). */
   callerVoiceRms?: number;
   /** Wait this long after the session starts before the first line, so it is not lost (default 1200 ms). */
@@ -172,6 +179,9 @@ export class VoiceDispatcher {
   private readonly session: DispatchSession;
   private readonly format: (typeof FORMATS)[AudioFormat];
   private readonly callerGapMs: number;
+  private readonly transcriptSettleMs: number;
+  /** When the first words of the caller's current turn arrived. */
+  private callerTurnAt = 0;
   private readonly spokenGapMs: number;
   private readonly callerVoiceRms: number;
   private readonly resendAfterMs: number;
@@ -215,6 +225,7 @@ export class VoiceDispatcher {
     if (!options.apiKey) throw new Error('VoiceDispatcher needs an OpenAI API key (OPENAI_API_KEY)');
     this.format = FORMATS[options.format ?? 'pcm24k'];
     this.callerGapMs = options.callerGapMs ?? 900;
+    this.transcriptSettleMs = Math.min(options.transcriptSettleMs ?? 500, this.callerGapMs);
     this.spokenGapMs = options.spokenGapMs ?? 1200;
     this.callerVoiceRms = options.callerVoiceRms ?? 500;
     this.resendAfterMs = options.resendAfterMs ?? 6000;
@@ -499,10 +510,11 @@ export class VoiceDispatcher {
 
   private onCallerFragment(piece: string): void {
     if (!piece) return;
+    if (!this.callerText) this.callerTurnAt = Date.now();
     this.callerText += piece;
     this.emit({ type: 'transcript', role: 'caller', text: this.callerText.trim(), final: false });
     this.lastCallerFragmentAt = Date.now();
-    if (!this.callerTimer) this.callerTimer = setTimeout(() => this.finishCallerTurn(), this.callerGapMs);
+    if (!this.callerTimer) this.callerTimer = setTimeout(() => this.finishCallerTurn(), this.transcriptSettleMs);
   }
 
   /**
@@ -518,9 +530,18 @@ export class VoiceDispatcher {
    */
   private finishCallerTurn(): void {
     this.callerTimer = undefined;
-    const quietFor = Date.now() - Math.max(this.lastCallerVoiceAt, this.lastCallerFragmentAt, this.speakingUntil);
-    if (quietFor < this.callerGapMs) {
-      this.callerTimer = setTimeout(() => this.finishCallerTurn(), this.callerGapMs - quietFor + 5);
+    const now = Date.now();
+    // Their audio must be quiet for the whole gap. The transcript only has to have settled —
+    // unless no speech was heard in their audio this turn (a very quiet line), when the
+    // transcript is all there is to go on and gets the whole gap too.
+    const heardAudio = this.lastCallerVoiceAt >= this.callerTurnAt - 10_000;
+    const settle = heardAudio ? this.transcriptSettleMs : this.callerGapMs;
+    const wait = Math.max(
+      this.callerGapMs - (now - Math.max(this.lastCallerVoiceAt, this.speakingUntil)),
+      settle - (now - this.lastCallerFragmentAt),
+    );
+    if (wait > 0) {
+      this.callerTimer = setTimeout(() => this.finishCallerTurn(), wait + 5);
       return;
     }
     const text = this.callerText.replace(/\[[^\]]{0,24}\]/g, ' ').replace(/\s+/g, ' ').trim();
