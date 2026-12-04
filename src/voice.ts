@@ -106,6 +106,8 @@ export type VoiceEvent =
   | { type: 'spoken'; expected: string | null; heard: string; exact: boolean; unscripted: boolean }
   /** A line was handed over again because the voice had not begun to say it. */
   | { type: 'resent'; line: string }
+  /** The speaking session stayed silent on a line and was replaced by a new one. */
+  | { type: 'restarted'; line: string }
   /** The engine's own narration of its walk through the decision tree. */
   | { type: 'engine'; event: SessionEvent }
   /** The protocol has finished: dispatch decided and any instruction script read. */
@@ -151,6 +153,15 @@ export interface VoiceDispatcherOptions {
   openingDelayMs?: number;
   /** Hand a line over again if the voice has not begun it after this long (default 6000 ms; 0 = never). */
   resendAfterMs?: number;
+  /**
+   * Replace the speaking session if it has made no sound this long after being handed a line
+   * (default 2500 ms; 0 = never). Some sessions take their first line and never say it, and
+   * handing the line over again rarely wakes them (live probes, 2026-12-04: about one start in
+   * five; on three of twenty calls with accesSOS's Ava the dispatcher never spoke). A voice that
+   * is going to speak begins within a second. A longer or shorter wait before the first line
+   * made no difference. At most three replacements in a row.
+   */
+  restartAfterMs?: number;
   /** Quiet after the model's last transcribed word before its utterance is judged (default 1200 ms). */
   spokenGapMs?: number;
   /** Dispatcher audio, in `format`. A continuous stream: near-silence between utterances. */
@@ -185,6 +196,12 @@ export class VoiceDispatcher {
   private readonly spokenGapMs: number;
   private readonly callerVoiceRms: number;
   private readonly resendAfterMs: number;
+  private readonly restartAfterMs: number;
+  private restartTimer: NodeJS.Timeout | undefined;
+  private restarts = 0;
+  /** The speaking session has made a sound since it was last handed a line. */
+  private voiceSinceHanded = false;
+  private connect!: (url: string, headers: Record<string, string>) => LiveSocket;
   private lastCallerVoiceAt = 0;
   private lastCallerFragmentAt = 0;
   /** When the dispatcher's own voice, as played at real speed, will have finished. */
@@ -229,6 +246,7 @@ export class VoiceDispatcher {
     this.spokenGapMs = options.spokenGapMs ?? 1200;
     this.callerVoiceRms = options.callerVoiceRms ?? 500;
     this.resendAfterMs = options.resendAfterMs ?? 6000;
+    this.restartAfterMs = options.restartAfterMs ?? 2500;
     this.session = new DispatchSession(options.pack, {
       ...(options.session ?? {}),
       onEvent: (event) => this.emit({ type: 'engine', event }),
@@ -238,112 +256,161 @@ export class VoiceDispatcher {
   /** Connect and open the call. Resolves once the dispatcher has been handed its first lines. */
   start(): Promise<void> {
     if (this.socket) throw new Error('VoiceDispatcher already started');
-    const connect =
+    this.connect =
       this.options.connect ?? ((url, headers) => new WebSocket(url, { headers }) as unknown as LiveSocket);
-    const socket = connect(LIVE_URL, { Authorization: `Bearer ${this.options.apiKey}` });
-    this.socket = socket;
-    if (this.options.separateEars) this.openEars(connect);
-
     return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const fail = (message: string) => {
-        if (!settled) {
-          settled = true;
-          reject(new Error(message));
-        } else this.emit({ type: 'error', message });
-      };
+      this.openVoice(resolve, reject);
+      if (this.options.separateEars) this.openEars(this.connect);
+    });
+  }
 
-      socket.on('open', () => {
-        this.send({
-          type: 'session.start',
-          event_id: 'ods_start',
-          session: {
-            model: this.options.model ?? DEFAULT_VOICE_MODEL,
-            instructions: VOICE_INSTRUCTIONS,
-            audio: { format: this.format.wire, output: { voice: this.options.voice ?? DEFAULT_VOICE } },
-            delegation: { type: 'client' },
-          },
-        });
-      });
+  /**
+   * Open a speaking session. The first one settles start() and opens the call; a replacement
+   * (restartVoice) is handed the line the old one never said. Only the newest session counts:
+   * whatever an older one still sends is ignored.
+   */
+  private openVoice(resolve?: () => void, reject?: (err: Error) => void): void {
+    const socket = this.connect(LIVE_URL, { Authorization: `Bearer ${this.options.apiKey}` });
+    this.socket = socket;
+    const current = () => this.socket === socket;
+    let settled = !resolve;
+    const fail = (message: string) => {
+      if (!current()) return;
+      if (!settled) {
+        settled = true;
+        reject?.(new Error(message));
+      } else this.emit({ type: 'error', message });
+    };
 
-      socket.on('message', (raw) => {
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(raw.toString()) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        switch (msg.type) {
-          case 'session.started': {
-            this.started = true;
-            this.t0 = Date.now();
-            this.sentMs = 0;
-            this.ticker = setInterval(() => this.tick(), TICK_MS);
-            this.emit({ type: 'ready' });
-            // Handed over the instant the session starts, the first line was said late or not
-            // at all (live probes): give the model a moment on the line first.
-            this.openingTimer = setTimeout(() => {
-              this.openingTimer = undefined;
-              if (this.closed) return;
-              const opening = this.session.start();
-              this.say(opening, this.options.spokenNotice === false ? [] : [SPOKEN_SIMULATION_NOTICE]);
-              if (!settled) {
-                settled = true;
-                resolve();
-              }
-            }, this.options.openingDelayMs ?? 1200);
-            break;
-          }
-          case 'session.output_audio.delta':
-          {
-            const audio = Buffer.from(String(msg.delta ?? ''), 'base64');
-            // Audio can arrive faster than it plays: count its length, not its arrival. The stream
-            // never stops (near-silence between utterances), so only loud audio counts as talking.
-            this.playedUntil = Math.max(this.playedUntil, Date.now()) + audio.length / this.format.bytesPerMs;
-            if (chunkRms(audio, this.format.mulaw) >= this.callerVoiceRms) this.speakingUntil = this.playedUntil;
-            this.options.onAudio?.(audio);
-            break;
-          }
-          case 'session.output_transcript.delta':
-            this.onSpokenFragment(String(msg.delta ?? ''));
-            break;
-          case 'session.input_transcript.delta':
-            // With separate ears this session hears only silence; anything here is not the caller.
-            if (!this.options.separateEars) this.onCallerFragment(String(msg.delta ?? ''));
-            break;
-          case 'session.delegation.created': {
-            // The model tried to look something up. There is nothing to look up: answer with the
-            // line it already has, so it never waits on an answer that will not come.
-            const delegation = msg.delegation as { id?: string } | undefined;
-            this.send({
-              type: 'session.commentary.append',
-              event_id: `ods_${++this.seq}`,
-              delegation_id: delegation?.id ?? (msg.delegation_id as string | undefined) ?? null,
-              content: this.lastHanded,
-            });
-            break;
-          }
-          case 'error': {
-            const error = msg.error as { code?: string; message?: string } | undefined;
-            fail(`live api: ${error?.code ?? 'error'} — ${error?.message ?? 'request refused'}`);
-            break;
-          }
-          case 'session.closed':
-            if (!this.closed) fail(`live api closed the session (${String(msg.reason ?? 'unknown')})`);
-            break;
-        }
-      });
-
-      socket.on('error', (err) => fail(err.message));
-      socket.on('close', () => {
-        this.stopTimers();
-        if (!settled) fail('live api: socket closed before the session started');
-        if (!this.closed) {
-          this.closed = true;
-          this.emit({ type: 'closed' });
-        }
+    socket.on('open', () => {
+      this.send({
+        type: 'session.start',
+        event_id: 'ods_start',
+        session: {
+          model: this.options.model ?? DEFAULT_VOICE_MODEL,
+          instructions: VOICE_INSTRUCTIONS,
+          audio: { format: this.format.wire, output: { voice: this.options.voice ?? DEFAULT_VOICE } },
+          delegation: { type: 'client' },
+        },
       });
     });
+
+    socket.on('message', (raw) => {
+      if (!current()) return;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      switch (msg.type) {
+        case 'session.started': {
+          this.started = true;
+          this.t0 = Date.now();
+          this.sentMs = 0;
+          if (!this.ticker) this.ticker = setInterval(() => this.tick(), TICK_MS);
+          if (resolve) this.emit({ type: 'ready' });
+          // Handed over the instant the session starts, the first line was said late or not
+          // at all (live probes): give the model a moment on the line first.
+          this.openingTimer = setTimeout(() => {
+            this.openingTimer = undefined;
+            if (this.closed) return;
+            if (!resolve) {
+              this.handAgain();
+              return;
+            }
+            const opening = this.session.start();
+            this.say(opening, this.options.spokenNotice === false ? [] : [SPOKEN_SIMULATION_NOTICE]);
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          }, resolve ? (this.options.openingDelayMs ?? 1200) : Math.min(this.options.openingDelayMs ?? 1200, 500));
+          break;
+        }
+        case 'session.output_audio.delta':
+        {
+          const audio = Buffer.from(String(msg.delta ?? ''), 'base64');
+          // Audio can arrive faster than it plays: count its length, not its arrival. The stream
+          // never stops (near-silence between utterances), so only loud audio counts as talking.
+          this.playedUntil = Math.max(this.playedUntil, Date.now()) + audio.length / this.format.bytesPerMs;
+          if (chunkRms(audio, this.format.mulaw) >= this.callerVoiceRms) {
+            this.speakingUntil = this.playedUntil;
+            this.voiceSinceHanded = true;
+            this.restarts = 0;
+          }
+          this.options.onAudio?.(audio);
+          break;
+        }
+        case 'session.output_transcript.delta':
+          this.onSpokenFragment(String(msg.delta ?? ''));
+          break;
+        case 'session.input_transcript.delta':
+          // With separate ears this session hears only silence; anything here is not the caller.
+          if (!this.options.separateEars) this.onCallerFragment(String(msg.delta ?? ''));
+          break;
+        case 'session.delegation.created': {
+          // The model tried to look something up. There is nothing to look up: answer with the
+          // line it already has, so it never waits on an answer that will not come.
+          const delegation = msg.delegation as { id?: string } | undefined;
+          this.send({
+            type: 'session.commentary.append',
+            event_id: `ods_${++this.seq}`,
+            delegation_id: delegation?.id ?? (msg.delegation_id as string | undefined) ?? null,
+            content: this.lastHanded,
+          });
+          break;
+        }
+        case 'error': {
+          const error = msg.error as { code?: string; message?: string } | undefined;
+          fail(`live api: ${error?.code ?? 'error'} — ${error?.message ?? 'request refused'}`);
+          break;
+        }
+        case 'session.closed':
+          if (!this.closed) fail(`live api closed the session (${String(msg.reason ?? 'unknown')})`);
+          break;
+      }
+    });
+
+    socket.on('error', (err) => fail(err.message));
+    socket.on('close', () => {
+      if (!current()) return;
+      this.stopTimers();
+      if (!settled) fail('live api: socket closed before the session started');
+      if (!this.closed) {
+        this.closed = true;
+        this.emit({ type: 'closed' });
+      }
+    });
+  }
+
+  /** The speaking session never began `line`: put a new session in its place. */
+  private restartVoice(line: string): void {
+    if (this.closed || this.restarts >= 3) return;
+    this.restarts++;
+    this.emit({ type: 'restarted', line });
+    const old = this.socket;
+    if (this.openingTimer) clearTimeout(this.openingTimer);
+    if (this.resendTimer) clearTimeout(this.resendTimer);
+    this.openingTimer = this.resendTimer = undefined;
+    this.started = false;
+    this.spokenText = '';
+    this.openVoice(); // from here the old session's messages are ignored
+    try {
+      old?.send(JSON.stringify({ type: 'session.close' }));
+    } catch {
+      /* already gone */
+    }
+    setTimeout(() => old?.close(), 500).unref?.();
+  }
+
+  /** A replacement session says the newest line still owed; older ones are reported as not said. */
+  private handAgain(): void {
+    const line = this.pendingLines.at(-1);
+    if (!line) return;
+    this.lastHanded = line;
+    this.send({ type: 'session.commentary.append', event_id: `ods_${++this.seq}`, delegation_id: null, content: line });
+    this.watchLine(line);
   }
 
   /** The listening session (`separateEars`): it gets the caller's audio and gives back a transcript. */
@@ -463,6 +530,8 @@ export class VoiceDispatcher {
     if (this.spokenTimer) clearTimeout(this.spokenTimer);
     if (this.resendTimer) clearTimeout(this.resendTimer);
     if (this.openingTimer) clearTimeout(this.openingTimer);
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = undefined;
     this.ticker = this.callerTimer = this.spokenTimer = this.resendTimer = this.openingTimer = undefined;
   }
 
@@ -475,7 +544,7 @@ export class VoiceDispatcher {
   private tick(): void {
     if (this.closed) return;
     const frame = Buffer.alloc(TICK_MS * this.format.bytesPerMs, this.format.silence);
-    if (-this.lead() >= FILL_BEHIND_MS) {
+    if (this.started && -this.lead() >= FILL_BEHIND_MS) {
       this.sentMs += TICK_MS;
       this.send({ type: 'session.input_audio.append', audio: frame.toString('base64') });
     }
@@ -576,6 +645,16 @@ export class VoiceDispatcher {
   private watchLine(line: string): void {
     if (this.resendTimer) clearTimeout(this.resendTimer);
     this.resendTimer = undefined;
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = undefined;
+    this.voiceSinceHanded = false;
+    if (this.restartAfterMs) {
+      this.restartTimer = setTimeout(() => {
+        this.restartTimer = undefined;
+        if (this.closed || this.voiceSinceHanded || this.spokenText || !this.pendingLines.includes(line)) return;
+        this.restartVoice(line);
+      }, this.restartAfterMs);
+    }
     if (!this.resendAfterMs) return;
     this.resendTimer = setTimeout(() => {
       this.resendTimer = undefined;
