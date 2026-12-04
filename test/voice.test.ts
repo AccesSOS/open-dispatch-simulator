@@ -47,7 +47,7 @@ class FakeLive implements LiveSocket {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function open(extra: { spokenNotice?: boolean; callerGapMs?: number; transcriptSettleMs?: number; resendAfterMs?: number } = {}) {
+async function open(extra: { spokenNotice?: boolean; callerGapMs?: number; transcriptSettleMs?: number; resendAfterMs?: number; restartAfterMs?: number } = {}) {
   const live = new FakeLive();
   const events: VoiceEvent[] = [];
   let url = '';
@@ -202,6 +202,58 @@ test('a line the voice never starts is handed over once more', async () => {
   assert.ok(events.some((e) => e.type === 'resent'));
   await wait(60);
   assert.equal(live.handed().length, 2, 'only once');
+  dispatcher.close();
+});
+
+test('a speaking session that stays silent on a line is replaced, and the new one is handed the line', async () => {
+  const sockets: FakeLive[] = [];
+  const events: VoiceEvent[] = [];
+  const dispatcher = new VoiceDispatcher({
+    pack,
+    apiKey: 'test-key',
+    spokenNotice: false,
+    openingDelayMs: 0,
+    spokenGapMs: 5,
+    resendAfterMs: 0,
+    restartAfterMs: 30,
+    onEvent: (e) => events.push(e),
+    connect: () => {
+      const s = new FakeLive();
+      sockets.push(s);
+      return s;
+    },
+  });
+  const started = dispatcher.start();
+  sockets[0]!.open();
+  sockets[0]!.receive({ type: 'session.started' });
+  await started;
+  const line = sockets[0]!.handed()[0]!;
+  await wait(80);
+  assert.equal(sockets.length, 2, 'a second session was opened');
+  assert.ok(events.some((e) => e.type === 'restarted'));
+  sockets[1]!.open();
+  assert.equal(sockets[1]!.sent[0]?.type, 'session.start');
+  sockets[1]!.receive({ type: 'session.started' });
+  await wait(10);
+  assert.deepEqual(sockets[1]!.handed(), [line], 'the new session gets the line');
+  // The old session is out of the call: what it says late is not taken as the dispatcher's voice.
+  sockets[0]!.receive({ type: 'session.output_transcript.delta', delta: 'Something else entirely.' });
+  sockets[1]!.receive({ type: 'session.output_audio.delta', delta: Buffer.alloc(960, 0x40).toString('base64') });
+  sockets[1]!.receive({ type: 'session.output_transcript.delta', delta: line });
+  await wait(80);
+  const spoken = events.filter((e) => e.type === 'spoken');
+  assert.equal(spoken.length, 1);
+  assert.equal((spoken[0] as { exact: boolean }).exact, true);
+  assert.equal(sockets.length, 2, 'a session that speaks is not replaced');
+  assert.ok(!events.some((e) => e.type === 'closed' || e.type === 'error'), 'the call goes on');
+  dispatcher.close();
+});
+
+test('a session that has begun speaking is not replaced', async () => {
+  const { live, events, dispatcher } = await open({ spokenNotice: false, resendAfterMs: 0, restartAfterMs: 30 });
+  live.receive({ type: 'session.output_audio.delta', delta: Buffer.alloc(960, 0x40).toString('base64') });
+  await wait(80);
+  assert.ok(!events.some((e) => e.type === 'restarted'));
   dispatcher.close();
 });
 

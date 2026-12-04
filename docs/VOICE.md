@@ -82,6 +82,7 @@ The tests (`test/voice.test.ts`) replace the Live API with a fake socket, so `np
 - **The spoken simulation notice is unreliable.** The voice model tends to skip it or cut it to one word, and goes straight to the greeting. The call record shows it as a line that was not said. The page shows the notice on screen; do not rely on it being heard.
 - **Turn-taking is a timer.** The caller's turn ends after 0.9 seconds of quiet (no speech in their audio and no new transcribed words). A caller who stops for longer mid-answer has the rest taken as the answer to the next question.
 - **Slow to answer.** The dispatcher starts speaking two to three seconds after the caller stops.
+- **A voice session can start silent.** Some sessions take their first line and never say it (about one start in eight in probes on 2026-12-04, more when several sessions start at once). If the voice has made no sound 2.5 seconds after being handed a line, it is replaced by a new session, which is handed the line again (`restartAfterMs`; the call record shows `restarted`). The greeting then comes about 4.5 seconds after it was first handed over.
 - **Understanding is unchanged.** The engine still matches the caller's words by keyword, now on a transcript that can contain mis-hearings.
 - **No typing behaviour.** The dispatcher does not yet ask a fast caller to slow down or repeat.
 - **English only.**
