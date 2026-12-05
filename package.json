@@ -18,6 +18,8 @@
     "prepare": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
+    "check:sensitive-data": "node scripts/check-sensitive-data.mjs",
+    "hooks:install": "git config core.hooksPath .githooks",
     "validate:packs": "node --import tsx scripts/validate-packs.ts",
     "sim": "node --import tsx scripts/sim.ts",
     "coverage": "node --import tsx scripts/coverage.ts",
