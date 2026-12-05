@@ -2,9 +2,11 @@
 
 ## Reporting
 
-Report vulnerabilities privately to **hello@accessos.io** (subject: `[open-dispatch-simulator]
-security`). Please do not open public issues for security reports. We aim to acknowledge within
-5 business days.
+Report vulnerabilities or privacy incidents privately to **hello@accessos.io** (subject:
+`[open-dispatch-simulator] security`). Please do not include personal information, real call data,
+recordings, or transcripts in a public issue or in the initial report; describe the problem with
+synthetic examples and arrange any necessary sensitive follow-up privately. We aim to acknowledge
+within 5 business days.
 
 ## Scope notes
 
