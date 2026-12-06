@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const publicMailbox = 'hello@accessos.io';
@@ -49,9 +49,7 @@ function passesLuhn(number) {
   return number.length >= 13 && number.length <= 19 && sum % 10 === 0;
 }
 
-export function scanText(text, filePath = '') {
-  if (filePath === 'scripts/check-sensitive-data.mjs' || text.includes('\0')) return [];
-
+function scanText(text) {
   const findings = [];
   for (const [index, line] of text.split(/\r?\n/u).entries()) {
     for (const rule of rules) {
@@ -81,19 +79,48 @@ function stagedFiles() {
 }
 
 function readStagedFile(path) {
-  return execFileSync('git', ['show', `:${path}`], { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+  return execFileSync('git', ['show', `:${path}`], { maxBuffer: 20 * 1024 * 1024 });
 }
 
-const staged = process.argv.includes('--staged');
-const files = staged ? stagedFiles() : trackedFiles();
+function binaryFile(bytes) {
+  if (!bytes.length) return false;
+  let nulBytes = 0;
+  for (const byte of bytes) if (byte === 0) nulBytes++;
+  return nulBytes >= 4 && nulBytes / bytes.length > 0.01;
+}
+
+const args = process.argv.slice(2);
+const staged = args.includes('--staged');
+const explicitFiles = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--file') {
+    const path = args[++i];
+    if (!path) throw new Error('--file requires a path');
+    explicitFiles.push(path);
+  }
+}
+const files = explicitFiles.length
+  ? explicitFiles
+  : staged
+    ? stagedFiles()
+    : trackedFiles().filter((path) => existsSync(resolve(path)));
 const allFindings = [];
+const skippedFiles = [];
 
 for (const path of files) {
-  const content = staged ? readStagedFile(path) : readFileSync(resolve(path), 'utf8');
-  for (const finding of scanText(content, path)) {
+  const bytes = staged ? readStagedFile(path) : readFileSync(resolve(path));
+  if (binaryFile(bytes)) {
+    skippedFiles.push(path);
+    continue;
+  }
+  const content = bytes.toString('utf8');
+  for (const finding of scanText(content)) {
     allFindings.push({ path, ...finding });
   }
 }
+
+console.log(`Scanned ${files.length - skippedFiles.length} text files.`);
+for (const path of skippedFiles) console.log(`Skipped binary file: ${path}`);
 
 if (allFindings.length) {
   for (const finding of allFindings) {
@@ -102,5 +129,5 @@ if (allFindings.length) {
   console.error('Remove or replace personal data with synthetic values before committing.');
   process.exitCode = 1;
 } else {
-  console.log(`Sensitive-data scan passed (${files.length} ${staged ? 'staged' : 'repository'} files checked).`);
+  console.log('Sensitive-data scan passed.');
 }

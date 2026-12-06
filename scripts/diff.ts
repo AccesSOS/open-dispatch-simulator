@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadPackFromFile } from '../src/loader.js';
 import { loadRubricFromFile } from '../src/coverage.js';
 import { diffPacks } from '../src/diff.js';
@@ -27,7 +28,7 @@ const DEFAULT_TAXONOMY = 'us-nhtsa-emd-curriculum#chief-complaints-32';
 const ref = flag('taxonomy') ?? DEFAULT_TAXONOMY;
 const [rubricId = '', key = ''] = ref.split('#');
 
-const rubricsDir = new URL('../rubrics', import.meta.url).pathname;
+const rubricsDir = fileURLToPath(new URL('../rubrics', import.meta.url));
 const rubric = readdirSync(rubricsDir)
   .filter((f) => f.endsWith('.json'))
   .map((f) => loadRubricFromFile(join(rubricsDir, f)))
