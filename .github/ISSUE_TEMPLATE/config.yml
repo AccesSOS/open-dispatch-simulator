@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security or privacy concern privately
+    url: https://github.com/AccesSOS/open-dispatch-simulator/blob/main/SECURITY.md
+    about: Do not include personal information or real emergency-call data in a public issue.
