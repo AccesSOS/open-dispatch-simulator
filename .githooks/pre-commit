@@ -1,4 +1,5 @@
 #!/bin/sh
 set -eu
 
+bash .githooks/checks/no-staged-audio.sh
 sh .githooks/checks/betterleaks-secret-scan.sh
