@@ -26,6 +26,18 @@ Thanks for helping make emergency-call technology safer and more accessible.
 Contributions require a DCO sign-off (`git commit -s`), certifying you have the right to submit
 the work under the project license (https://developercertificate.org/).
 
+
+## After cloning
+
+Run this once from the repository root to install Betterleaks and enable Git hooks.
+
+```bash
+bash .githooks/setup-betterleaks.sh
+```
+
+Betterleaks scans staged changes before each commit and blocks the commit if it finds a secret.
+
+
 ## Practical bits
 
 - `npm test` runs the suite; `npm run typecheck` must pass. Both run keyless.
