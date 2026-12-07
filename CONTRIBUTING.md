@@ -29,17 +29,20 @@ the work under the project license (https://developercertificate.org/).
 
 ## After cloning
 
-Run this once from the repository root to install Betterleaks and enable Git hooks.
+Run this once from the repository root to set up the shared pre-commit hook.
 
 ```bash
-bash .githooks/setup-betterleaks.sh
+bash .githooks/setup-hooks.sh
 ```
 
-Betterleaks scans staged changes before each commit and blocks the commit if it finds a secret.
+### Pre-commit checks
+
+- **Betterleaks** scans staged changes for secrets and blocks the commit if it finds one.
 
 
 ## Practical bits
 
+- Run `bash test/betterleaks-smoke.sh` from the repository root. In a disposable clone, it verifies that the hook accepts clean changes and rejects a commit containing a staged synthetic secret.
 - `npm test` runs the suite; `npm run typecheck` must pass. Both run keyless.
 - Schema changes bump `schemaVersion` and must keep the reference pack loading.
 - New packs live in `packs/<jurisdiction-slug>/pack.json` and validate against

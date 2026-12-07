@@ -50,8 +50,8 @@ baseline=$(git rev-parse HEAD)
 printf 'Branch tip: %s\n' "$(git rev-parse --short HEAD)"
 
 scan_check=.githooks/checks/betterleaks-secret-scan.sh
-[[ -f .githooks/setup-betterleaks.sh && -f "$scan_check" ]] ||
-  fail 'The committed branch must include the Betterleaks setup and scan scripts.'
+[[ -f .githooks/setup-hooks.sh && -f .githooks/setup-betterleaks.sh && -f "$scan_check" ]] ||
+  fail 'The committed branch must include the Git hook setup, Betterleaks installer, and scan scripts.'
 
 fixture_dir=$(mktemp -d betterleaks-test.XXXXXXXX)
 fixture="$fixture_dir/keysConfig.txt"
@@ -90,8 +90,8 @@ printf '  CLEARED  The checkout is back at %s and the fixture is gone.\n' \
   "$(git rev-parse --short HEAD)"
 
 action 4 'Run the documented setup command'
-printf '  RUN  bash .githooks/setup-betterleaks.sh\n'
-bash .githooks/setup-betterleaks.sh
+printf '  RUN  bash .githooks/setup-hooks.sh\n'
+bash .githooks/setup-hooks.sh
 [[ $(git config --local --get core.hooksPath) == .githooks ]] ||
   fail 'Setup did not enable the shared hooks directory.'
 
