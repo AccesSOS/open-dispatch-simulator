@@ -38,11 +38,13 @@ bash .githooks/setup-hooks.sh
 ### Pre-commit checks
 
 - **Betterleaks** scans staged changes for secrets and blocks the commit if it finds one.
+- **Audio check** runs as part of the shared pre-commit hook and blocks commits that contain staged audio files.
 
 
 ## Practical bits
 
 - Run `bash test/betterleaks-smoke.sh` from the repository root. In a disposable clone, it verifies that the hook accepts clean changes and rejects a commit containing a staged synthetic secret.
+- Run `bash test/audios-smoke.sh` from the repository root to verify that the pre-commit hook rejects a commit containing a staged `.WAV` file.
 - `npm test` runs the suite; `npm run typecheck` must pass. Both run keyless.
 - Schema changes bump `schemaVersion` and must keep the reference pack loading.
 - New packs live in `packs/<jurisdiction-slug>/pack.json` and validate against
