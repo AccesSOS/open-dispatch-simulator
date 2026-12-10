@@ -603,7 +603,7 @@ export function aggregate(
     compared++;
     const engine = b.protocolId ?? '(none)';
     if (engine === c.impliedProtocol) agree++;
-    const key = `${c.impliedProtocol} ${engine}`;
+    const key = `${c.impliedProtocol}\u0000${engine}`;
     const row = confusion.get(key) ?? { implied: c.impliedProtocol, engine, cases: 0 };
     row.cases++;
     confusion.set(key, row);
