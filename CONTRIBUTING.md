@@ -36,11 +36,14 @@ the work under the project license (https://developercertificate.org/).
 Run this once from the repository root to set up the shared pre-commit hook.
 
 ```bash
-bash .githooks/setup-hooks.sh
+npm run hooks:install
 ```
 
 ### Pre-commit checks
 
+The shared hook runs two checks before each commit.
+
+- **Personal data check.** Scans staged text for common personal-data patterns.
 - **Betterleaks** scans staged changes for secrets and blocks the commit if it finds one.
 
 
