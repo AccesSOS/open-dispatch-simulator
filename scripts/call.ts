@@ -1,6 +1,7 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { loadPackFromFile } from '../src/loader.js';
 import { DispatchSession } from '../src/engine.js';
 import { scoreCall } from '../src/score.js';
@@ -25,7 +26,7 @@ const flag = (name: string) => {
 };
 const positional = argv.filter((a, i) => !a.startsWith('--') && !argv[i - 1]?.startsWith('--'));
 
-const packsDir = new URL('../packs', import.meta.url).pathname;
+const packsDir = fileURLToPath(new URL('../packs', import.meta.url));
 const available = readdirSync(packsDir);
 
 const target = positional[0];

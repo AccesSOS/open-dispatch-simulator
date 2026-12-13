@@ -18,6 +18,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run check:sensitive-data
       - run: npm run typecheck
       - run: npm test
       - run: npm run validate:packs
@@ -27,6 +28,24 @@ jobs:
       # nothing, dispatches nothing, or promises instructions it never gives.
       - run: npm run score -- --strict
       - run: npm run build
+
+  secret-scan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Betterleaks
+        run: bash .githooks/setup-betterleaks.sh
+      - name: Scan PR commits for secrets
+        shell: bash
+        run: |
+          git_dir=$(git rev-parse --path-format=absolute --git-common-dir)
+          IFS= read -r executable < "$git_dir/betterleaks/active"
+          "$git_dir/betterleaks/$executable" git --redact --no-banner \
+            --log-opts='--diff-merges=first-parent HEAD^1..HEAD' .
 
   # The whole point of this project is that packs are grounded and licensed.
   # Fail loudly if a pack sneaks in without open-license provenance.

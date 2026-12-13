@@ -14,6 +14,10 @@ Thanks for helping make emergency-call technology safer and more accessible.
 3. **Synthetic data only.** Never include real emergency calls, transcripts, or personal data in
    code, packs, tests, or issues. (Partner agencies may replay their own calls privately for
    validation — see the README's data policy — but nothing from such a set is ever contributed.)
+   Use clearly synthetic values in examples and tests; never paste real names, addresses, phone
+   numbers, email addresses, dates of birth, recordings, or transcripts. This applies to issue
+   titles, bodies, comments, and attachments too. If a report needs sensitive context, omit or
+   replace it with a placeholder and contact maintainers privately.
 4. **Every locale ships complete.** The loader enforces that every string exists in every declared
    locale — translations are part of a pack, not an afterthought. Machine translation is
    acceptable for a draft PR if flagged for native-speaker review. Completeness covers what the
@@ -32,20 +36,76 @@ the work under the project license (https://developercertificate.org/).
 Run this once from the repository root to set up the shared pre-commit hook.
 
 ```bash
-bash .githooks/setup-hooks.sh
+npm run hooks:install
 ```
+
+Hook setup requires internet access to download Betterleaks. The PR secret-scanning job also
+downloads Betterleaks on its CI runner.
+
+If setup stops because you already have a Git hook or a different `core.hooksPath`, keep your
+existing hook configuration. Install the scanner from the repository root.
+
+```bash
+bash .githooks/setup-betterleaks.sh
+```
+
+Add or update the active `pre-commit` hook for this repository so it also runs
+`.githooks/pre-commit` and fails if the shared hook fails.
 
 ### Pre-commit checks
 
+The shared hook runs three checks before each commit.
+
+- **Personal data check.** Scans staged text for common personal-data patterns.
+- **Audio and video check.** Blocks staged audio and video filenames, including double
+  extensions such as `fileName.wav.txt` and `fileName.mp4.txt`.
 - **Betterleaks** scans staged changes for secrets and blocks the commit if it finds one.
-- **Audio check** runs as part of the shared pre-commit hook and blocks commits that contain staged audio files.
+   See [Secret scanning](#secret-scanning) for coverage and reviewer guidance.
+
+### Audio scanning
+
+- **Covered by local automation.** The shared pre-commit hook checks staged filenames for
+  recognized audio and video extensions, regardless of case. It catches filenames with single
+  or chained extensions, such as `notebook.mp3` and `call.wav.txt`.
+- **Limitations.** The check uses filenames only. A recording renamed to `call.bin` or `call`
+  can pass. The TypeScript extensions `.ts` and `.mts` are allowed.
+
+### Secret scanning
+
+- **Covered by automation.** Betterleaks scans staged changes locally and PR commits in CI for
+   potential secrets such as API keys and tokens. A passing scan means it found no matches in
+   the changes it scanned.
+- **Not covered.** Issue and PR text, commit messages, images and attachments, ignored files,
+   and the full Git history are outside routine scan coverage.
+- **Reviewer action.** Inspect the diff and related text and attachments for secrets. Use reserved
+   placeholders in examples and test fixtures. If you find a real secret, pause the review and report
+   it privately by following [SECURITY.md](SECURITY.md). Keep the secret itself out of comments
+   and the initial report.
 
 
 ## Practical bits
 
-- Run `bash test/betterleaks-smoke.sh` from the repository root. In a disposable clone, it verifies that the hook accepts clean changes and rejects a commit containing a staged synthetic secret.
-- Run `bash test/audios-smoke.sh` from the repository root to verify that the pre-commit hook rejects a commit containing a staged `.WAV` file.
 - `npm test` runs the suite; `npm run typecheck` must pass. Both run keyless.
+- The staged-file privacy check scans staged text before each commit. CI also scans all tracked
+  text files with `npm run check:sensitive-data`. The scanner checks email addresses,
+  formatted phone numbers, US SSNs, and likely payment-card numbers. It exempts the published
+  project mailbox and fictional NANP `555-01xx` numbers. Findings show the file and line but
+  do not print the value.
+- Before review, inspect changed code, fixtures, documentation, and issue content for personal
+  details the scanner cannot reliably identify, especially names, addresses, dates of birth,
+  narrative call details, and information in ignored files, issue comments or attachments, media,
+  and other binary files. GitHub issues are not scanned; issue forms remind reporters to use
+  synthetic data and require a privacy confirmation. Reviewers must still inspect issue content
+  and attachments. If real personal data is found, don't quote or copy it; stop review and contact
+  maintainers privately to arrange removal. The scan is a backstop, not proof that a change
+  contains no personal information. If a finding is an intentional synthetic example, use the
+  existing reserved placeholders where possible and explain the context in review; do not add
+  broad scanner exclusions.
+- Manual smoke test (requires internet access): Run `bash test/betterleaks-smoke.sh` from the
+  repository root. In a disposable clone, it verifies that the hook accepts clean changes and
+  rejects a commit containing a staged synthetic secret.
+- Manual smoke test (does not require internet access): `bash test/audios-smoke.sh` from the
+  repository root to verify that the pre-commit hook rejects a commit containing a staged `.WAV` file.
 - Schema changes bump `schemaVersion` and must keep the reference pack loading.
 - New packs live in `packs/<jurisdiction-slug>/pack.json` and validate against
   `schema/pack.schema.json`.

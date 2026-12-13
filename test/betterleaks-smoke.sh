@@ -44,7 +44,7 @@ git clone --quiet --no-local --depth=1 --single-branch --no-tags --template= \
   -- "$source_repo" "$temp_dir/checkout"
 cd -- "$temp_dir/checkout"
 git config --local user.name 'Betterleaks Setup Test'
-git config --local user.email 'betterleaks-test@example.invalid'
+git config --local user.email 'betterleaks-test@localhost'
 git config --local commit.gpgSign false
 baseline=$(git rev-parse HEAD)
 printf 'Branch tip: %s\n' "$(git rev-parse --short HEAD)"

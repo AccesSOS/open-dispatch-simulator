@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadPackFromFile } from '../src/loader.js';
 import { createDispatchServer, ENDPOINTS, SIMULATION_NOTICE } from '../src/server.js';
 
@@ -18,7 +19,7 @@ const port = Number(flag('port') ?? 4180);
 const host = flag('host') ?? '127.0.0.1';
 const cors = argv.includes('--cors');
 
-const packsDir = new URL('../packs', import.meta.url).pathname;
+const packsDir = fileURLToPath(new URL('../packs', import.meta.url));
 const packs = readdirSync(packsDir)
   .map((d) => loadPackFromFile(join(packsDir, d, 'pack.json')))
   .sort((a, b) => a.id.localeCompare(b.id));

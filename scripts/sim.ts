@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadPackFromFile } from '../src/loader.js';
 import { runBatch, sweepInstructionScripts, sweepScripts } from '../src/sim.js';
 
@@ -8,7 +9,7 @@ import { runBatch, sweepInstructionScripts, sweepScripts } from '../src/sim.js';
  * invariant: every call must reach dispatch with a response level. Exits
  * nonzero on any violation — CI runs this.
  */
-const packsDir = new URL('../packs', import.meta.url).pathname;
+const packsDir = fileURLToPath(new URL('../packs', import.meta.url));
 let failed = false;
 
 // Sweep under multiple dispatcher personas: the default profile, plus a

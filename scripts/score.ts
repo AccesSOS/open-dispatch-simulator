@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadPackFromFile } from '../src/loader.js';
 import { scoreCall } from '../src/score.js';
 import { runCall, sweepScripts, sweepInstructionScripts } from '../src/sim.js';
@@ -26,7 +27,7 @@ const asJson = argv.includes('--json');
 const onlyPack = flag('pack');
 const top = Number(flag('top') ?? 3);
 
-const packsDir = new URL('../packs', import.meta.url).pathname;
+const packsDir = fileURLToPath(new URL('../packs', import.meta.url));
 const packs: ProtocolPack[] = readdirSync(packsDir)
   .map((d) => loadPackFromFile(join(packsDir, d, 'pack.json')))
   .sort((a, b) => a.id.localeCompare(b.id));

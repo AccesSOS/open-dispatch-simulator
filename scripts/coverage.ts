@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadPackFromFile } from '../src/loader.js';
 import { coverage, loadRubricFromFile } from '../src/coverage.js';
 import type { CoverageReport, RequirementResult } from '../src/coverage.js';
@@ -25,8 +26,8 @@ const onlyPack = flag('pack');
 const onlyRubric = flag('rubric');
 const min = flag('min') ? Number(flag('min')) : undefined;
 
-const packsDir = new URL('../packs', import.meta.url).pathname;
-const rubricsDir = new URL('../rubrics', import.meta.url).pathname;
+const packsDir = fileURLToPath(new URL('../packs', import.meta.url));
+const rubricsDir = fileURLToPath(new URL('../rubrics', import.meta.url));
 
 const rubrics = readdirSync(rubricsDir)
   .filter((f) => f.endsWith('.json'))
