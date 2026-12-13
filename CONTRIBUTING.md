@@ -30,14 +30,56 @@ Thanks for helping make emergency-call technology safer and more accessible.
 Contributions require a DCO sign-off (`git commit -s`), certifying you have the right to submit
 the work under the project license (https://developercertificate.org/).
 
+
+## After cloning
+
+Run this once from the repository root to set up the shared pre-commit hook.
+
+```bash
+npm run hooks:install
+```
+
+Hook setup requires internet access to download Betterleaks. The PR secret-scanning job also
+downloads Betterleaks on its CI runner.
+
+If setup stops because you already have a Git hook or a different `core.hooksPath`, keep your
+existing hook configuration. Install the scanner from the repository root.
+
+```bash
+bash .githooks/setup-betterleaks.sh
+```
+
+Add or update the active `pre-commit` hook for this repository so it also runs
+`.githooks/pre-commit` and fails if the shared hook fails.
+
+### Pre-commit checks
+
+The shared hook runs two checks before each commit.
+
+- **Personal data check.** Scans staged text for common personal-data patterns.
+- **Betterleaks** scans staged changes for secrets and blocks the commit if it finds one.
+   See [Secret scanning](#secret-scanning) for coverage and reviewer guidance.
+
+### Secret scanning
+
+- **Covered by automation.** Betterleaks scans staged changes locally and PR commits in CI for
+   potential secrets such as API keys and tokens. A passing scan means it found no matches in
+   the changes it scanned.
+- **Not covered.** Issue and PR text, commit messages, images and attachments, ignored files,
+   and the full Git history are outside routine scan coverage.
+- **Reviewer action.** Inspect the diff and related text and attachments for secrets. Use reserved
+   placeholders in examples and test fixtures. If you find a real secret, pause the review and report
+   it privately by following [SECURITY.md](SECURITY.md). Keep the secret itself out of comments
+   and the initial report.
+
+
 ## Practical bits
 
-- `npm test` runs the suite; `npm run typecheck` must pass. Both run keyless.
-- Install the staged-file privacy check once per clone with `npm run hooks:install`. It checks
-  staged text before each commit. CI also scans all tracked text files with `npm run
-  check:sensitive-data`. The scanner checks email addresses, formatted phone numbers, US SSNs,
-  and likely payment-card numbers. It exempts the published project mailbox and fictional NANP
-  `555-01xx` numbers. Findings show the file and line but do not print the value.
+- The staged-file privacy check scans staged text before each commit. CI also scans all tracked
+  text files with `npm run check:sensitive-data`. The scanner checks email addresses,
+  formatted phone numbers, US SSNs, and likely payment-card numbers. It exempts the published
+  project mailbox and fictional NANP `555-01xx` numbers. Findings show the file and line but
+  do not print the value.
 - Before review, inspect changed code, fixtures, documentation, and issue content for personal
   details the scanner cannot reliably identify, especially names, addresses, dates of birth,
   narrative call details, and information in ignored files, issue comments or attachments, media,
@@ -48,6 +90,10 @@ the work under the project license (https://developercertificate.org/).
   contains no personal information. If a finding is an intentional synthetic example, use the
   existing reserved placeholders where possible and explain the context in review; do not add
   broad scanner exclusions.
+- `npm test` runs the suite; `npm run typecheck` must pass. Both run keyless.
+- Manual smoke test (requires internet access): Run `bash test/betterleaks-smoke.sh` from the
+  repository root. In a disposable clone, it verifies that the hook accepts clean changes and
+  rejects a commit containing a staged synthetic secret.
 - Schema changes bump `schemaVersion` and must keep the reference pack loading.
 - New packs live in `packs/<jurisdiction-slug>/pack.json` and validate against
   `schema/pack.schema.json`.
