@@ -108,8 +108,8 @@ The shared hook runs three checks before each commit.
 - Manual smoke test (requires internet access): Run `bash test/betterleaks-smoke.sh` from the
   repository root. In a disposable clone, it verifies that the hook accepts clean changes and
   rejects a commit containing a staged synthetic secret.
-- Manual smoke test (does not require internet access): `bash test/audios-smoke.sh` from the
-  repository root to verify that the pre-commit hook rejects a commit containing a staged `.WAV` file.
+- Manual smoke test (does not require internet access): `bash test/audio-video-smoke.sh` from the
+  repository root to verify that the scanner rejects staged and already-tracked media filenames.
 - Schema changes bump `schemaVersion` and must keep the reference pack loading.
 - New packs live in `packs/<jurisdiction-slug>/pack.json` and validate against
   `schema/pack.schema.json`.
