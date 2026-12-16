@@ -3,7 +3,7 @@ set -o pipefail
 shopt -s nocasematch
 export LC_ALL=C
 
-printf '[Audio] Checking staged changes for audio files...\n'
+printf '[Audio/video scan] Checking staged changes for audio files...\n'
 
 # With rename detection off, Git reports each rename destination as an addition.
 git diff --cached --no-ext-diff --no-renames --name-only --diff-filter=AMT -z -- |
@@ -21,16 +21,17 @@ git diff --cached --no-ext-diff --no-renames --name-only --diff-filter=AMT -z --
         *.opus.*|*.qoa.*|*.qt.*|*.ra.*|*.rf64.*|*.rm.*|*.rmvb.*|*.swf.*|\
         *.tta.*|*.vob.*|*.voc.*|*.vox.*|*.wav.*|*.wave.*|*.weba.*|*.webm.*|\
         *.wma.*|*.wmv.*|*.wv.*)
-          printf '[Audio] Staged audio file found: %q\n' "$path" >&2
+          printf '[Audio/video scan] Staged audio file found: %q\n' "$path" >&2
+          # The printf %q above requires Bash. Keep the Bash shebang and invocations.
           blocked=1
           ;;
       esac
     done
 
     if (( blocked )); then
-      printf '[Audio] Commit blocked. Unstage the listed files and try again.\n' >&2
+      printf '[Audio/video scan] Commit blocked. Unstage the listed files and try again.\n' >&2
     fi
     exit "$blocked"
     ) || exit 1
 
-printf '[Audio] No audio files being added or modified.\n'
+printf '[Audio/video scan] No audio files being added or modified.\n'

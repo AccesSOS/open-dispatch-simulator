@@ -31,7 +31,7 @@ expect_failure() {
 }
 
 source_repo=$(git rev-parse --show-toplevel)
-checker="$source_repo/.githooks/checks/no-staged-audio.sh"
+checker="$source_repo/.githooks/checks/audio-video-scan.sh"
 
 if [[ ! -f "$checker" ]]; then
   printf 'Cannot find the checker at %s\n' "$checker" >&2
@@ -45,7 +45,7 @@ test_repo=$(mktemp -d /tmp/dispatch-audio-test.XXXXXX)
 cd "$test_repo"
 git init --quiet
 git config --local user.name "Audio Hook Test"
-git config --local user.email "audio-hook-test@example.invalid"
+git config --local user.email "audio-hook-test@localhost"
 git config --local commit.gpgsign false
 git config --local core.hooksPath .githooks
 printf 'Test repo: %s\n' "$test_repo"
@@ -66,20 +66,20 @@ cat > .githooks/pre-commit <<'HOOK'
 #!/bin/sh
 set -eu
 
-bash .githooks/checks/no-staged-audio.sh
+bash .githooks/checks/audio-video-scan.sh
 HOOK
 chmod +x .githooks/pre-commit
 
 printf 'audio fixture\n' > after.WAV
 git add -- after.WAV
-expect_failure 'no-staged-audio.sh: No such file or directory' \
+expect_failure 'audio-video-scan.sh: No such file or directory' \
   git hook run pre-commit
 printf 'FAIL (expected). The dispatcher could not load the audio checker.\n'
 
 test_banner 3 'Checker installed, try to commit after.WAV'
 git status --short -- after.WAV
-cp "$checker" .githooks/checks/no-staged-audio.sh
-expect_failure '[Audio] Staged audio file found: after.WAV' \
+cp "$checker" .githooks/checks/audio-video-scan.sh
+expect_failure '[Audio/video scan] Staged audio file found: after.WAV' \
   git commit -qm "Try to commit after.WAV"
 printf 'PASS. The audio checker blocked the commit of after.WAV.\n'
 
@@ -89,7 +89,7 @@ git restore --staged -- after.WAV
 git status --short -- after.WAV
 
 git rm -- before.WAV
-git add -- .githooks/pre-commit .githooks/checks/no-staged-audio.sh
+git add -- .githooks/pre-commit .githooks/checks/audio-video-scan.sh
 git commit -qm "Allow untracked audio and tracked audio deletion"
 printf 'Recorded in HEAD\n'
 git show --format='%h %s' --name-status HEAD -- before.WAV

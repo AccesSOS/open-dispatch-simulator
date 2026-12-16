@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check tracked audio and video filenames
+        run: bash .githooks/checks/audio-video-scan.sh --tracked
       - uses: actions/setup-node@v4
         with:
           node-version: 22

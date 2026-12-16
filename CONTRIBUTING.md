@@ -64,11 +64,15 @@ The shared hook runs three checks before each commit.
 
 ### Audio scanning
 
-- **Covered by local automation.** The shared pre-commit hook checks staged filenames for
-  recognized audio and video extensions, regardless of case. It catches filenames with single
-  or chained extensions, such as `notebook.mp3` and `call.wav.txt`.
-- **Limitations.** The check uses filenames only. A recording renamed to `call.bin` or `call`
-  can pass. The TypeScript extensions `.ts` and `.mts` are allowed.
+- Audio files are prohibited in commits throughout the repository, including tests and fixtures.
+  Store real recordings only in the local, gitignored `replay-private/` directory or in a private
+  `voice-calls/` directory outside the checkout.
+- **Covered by local automation.** The shared pre-commit hook checks staged filenames, and CI checks
+  all Git-tracked filenames. Both apply the same case-insensitive rules for known audio and video
+  extensions, including chained extensions such as `call.wav.txt`.
+- **Limitations.** Both checks rely on filenames alone. File signatures (magic bytes) are outside
+  their coverage, so a recording renamed to `call.bin` or given no extension can pass. The `.ts`
+  and `.mts` extensions are allowed for TypeScript.
 
 ### Secret scanning
 
