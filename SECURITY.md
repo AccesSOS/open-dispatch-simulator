@@ -26,6 +26,26 @@ within 5 business days.
 
 See [GitHub's guide to remediating a leaked secret](https://docs.github.com/en/code-security/tutorials/remediate-leaked-secrets/remediating-a-leaked-secret).
 
+## If audio or video is staged or committed
+
+1. **Contain it.** If a recording is only staged, unstage it. Keep real recordings in the
+  private storage locations described in [CONTRIBUTING.md](CONTRIBUTING.md#audio-scanning).
+  If media has been committed, pause pushes, review, and sharing of the affected history.
+2. **Report it privately.** Follow [Reporting](#reporting) for a real or potentially sensitive
+  recording. Include the affected commits, branch or PR, a redacted file path if needed, and
+  whether and when the commits were pushed or shared. Use metadata and synthetic examples only.
+3. **Remove it from affected history.** For unpublished commits, remove the recording from every
+  affected commit before pushing. A later deletion leaves the recording in earlier commits.
+  For shared history, maintainers coordinate cleanup of affected branches, tags, PR references,
+  known clones, and forks. Maintainers can request GitHub Support assistance for retained
+  sensitive content where eligible.
+4. **Verify and follow up.** Check the cleaned history and rerun the media scan. Maintainers
+  should coordinate cleanup of known remaining copies, assess the exposure, and review how
+  the recording entered the repository. Resume sharing after maintainers confirm remediation.
+  The `--tracked` scan checks the current Git index. Earlier commits require separate review.
+
+See [GitHub's guide to removing sensitive data from a repository](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository).
+
 ## Scope notes
 
 - This repository is a **simulator**. It contains no live emergency infrastructure, no telephony

@@ -57,22 +57,35 @@ Add or update the active `pre-commit` hook for this repository so it also runs
 The shared hook runs three checks before each commit.
 
 - **Personal data check.** Scans staged text for common personal-data patterns.
-- **Audio and video check.** Blocks staged audio and video filenames, including double
-  extensions such as `fileName.wav.txt` and `fileName.mp4.txt`.
+- **Audio and video check.** Blocks staged media by recognizable file signatures and filenames,
+  including double extensions such as `fileName.wav.txt` and `fileName.mp4.txt`.
 - **Betterleaks** scans staged changes for secrets and blocks the commit if it finds one.
    See [Secret scanning](#secret-scanning) for coverage and reviewer guidance.
 
 ### Audio scanning
 
-- Audio files are prohibited in commits throughout the repository, including tests and fixtures.
+- Audio and video files are prohibited in commits throughout the repository, including tests and fixtures.
   Store real recordings only in the local, gitignored `replay-private/` directory or in a private
   `voice-calls/` directory outside the checkout.
-- **Covered by local automation.** The shared pre-commit hook checks staged filenames, and CI checks
+- **Covered by automation.** The shared pre-commit hook checks staged filenames, and CI checks
   all Git-tracked filenames. Both apply the same case-insensitive rules for known audio and video
   extensions, including chained extensions such as `call.wav.txt`.
-- **Limitations.** Both checks rely on filenames alone. File signatures (magic bytes) are outside
-  their coverage, so a recording renamed to `call.bin` or given no extension can pass. The `.ts`
-  and `.mts` extensions are allowed for TypeScript.
+- **File signatures.** Both scans also inspect the first 16 KiB of each regular Git blob for
+  structurally recognizable media headers, including format-specific fields, declared sizes,
+  container brands, and repeated frame or packet markers. The scanner uses the Git blob size
+  to check length fields when the header declares additional content. Short magic prefixes alone
+  do not establish formats such as FLAC, Ogg, AU or AAC ADIF. MPEG transport streams with `.ts`
+  or `.mts` filenames are also detected. Ordinary TypeScript can use either extension.
+- **Limitations.** Raw Dialogic ADPCM (`.vox`) has no file header and relies on filename detection.
+  Raw GSM, MPEG audio, AAC, AC-3 and transport-stream detection require enough recognizable frame
+  or packet headers. Malformed or truncated media can have insufficient recognizable structure.
+  Review encrypted MOGG, standalone codecs without recognizable headers, archives, embedded
+  recordings and other unrecognized media manually. The tracked scan checks the current Git
+  index. Recordings removed from the current snapshot may persist in earlier commits and other
+  copies of the repository.
+- **Incident response.** If media is staged or already committed, follow the procedure in
+  [SECURITY.md](SECURITY.md#if-audio-or-video-is-staged-or-committed). Report potentially exposed
+  real recordings privately.
 
 ### Secret scanning
 
@@ -109,7 +122,9 @@ The shared hook runs three checks before each commit.
   repository root. In a disposable clone, it verifies that the hook accepts clean changes and
   rejects a commit containing a staged synthetic secret.
 - Manual smoke test (does not require internet access): `bash test/audio-video-smoke.sh` from the
-  repository root to verify that the scanner rejects staged and already-tracked media filenames.
+  repository root to verify media signatures and filenames in both scan modes, including clean
+  text and incomplete header controls, and distinguish MPEG transport streams from TypeScript
+  source with `.ts` and `.mts` filenames.
 - Schema changes bump `schemaVersion` and must keep the reference pack loading.
 - New packs live in `packs/<jurisdiction-slug>/pack.json` and validate against
   `schema/pack.schema.json`.
