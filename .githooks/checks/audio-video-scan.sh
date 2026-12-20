@@ -2,6 +2,10 @@
 set -o pipefail
 shopt -s nocasematch
 export LC_ALL=C
+# These format references describe byte markers, field sizes, and layouts.
+# The 16 KiB prefix, required frame counts, and selected format/brand lists
+# are local detection choices for a bounded media scan.
+# Hex strings represent two characters per byte, in on-disk byte order.
 header_limit=16384
 
 if (( $# == 0 )); then
@@ -47,6 +51,10 @@ read_blob_header() {
   printf '%s' "$header"
 }
 
+# ISO BMFF/QuickTime ftyp layout and registered four-character brands.
+# https://developer.apple.com/documentation/quicktime-file-format/file_type_compatibility_atom
+# https://mp4ra.org/registered-types/brands
+# The selected media and image brand groups are detection policy.
 has_media_brand() {
   local header=$1 size=$2 box_header=$3 limit byte brand
   local media=0
@@ -76,6 +84,10 @@ has_media_brand() {
   (( media ))
 }
 
+# Apple QuickTime File Format, Atom Structure (size, type, extended-size fields).
+# https://developer.apple.com/standards/qtff-2001.pdf#page=19
+# Top-level atom types and roles:
+# https://developer.apple.com/documentation/quicktime-file-format/quicktime_movie_files
 has_movie_signature() {
   local header=$1 blob_size=$2 offset=0 size type box_header content child_size
   # QuickTime and ISO BMFF boxes use lengths that include the box header.
@@ -111,6 +123,9 @@ has_movie_signature() {
   return 1
 }
 
+# Onyx MOGG reference implementation, oggToMogg and decryptMOGG.
+# Its unencrypted header writes type 0x0a and the Ogg offset as LE words.
+# https://github.com/mtolly/onyx/blob/master/haskell/packages/onyx-lib/src/Onyx/Harmonix/MOGG.hs
 has_mogg_signature() {
   local header=$1 blob_size=$2 offset
   # Unencrypted Harmonix MOGG files store a little-endian offset to Ogg data.
@@ -119,6 +134,10 @@ has_mogg_signature() {
   (( offset >= 8 && (offset + 27) * 2 <= ${#header} && offset < blob_size )) || return 1
   has_ogg_signature "${header:offset*2}" "$(( blob_size - offset ))"
 }
+# MPEG audio frame header bit layout, bitrate and sample-rate tables.
+# https://samples.ffmpeg.org/A-codecs/sf/mpeg_header.html
+# FFmpeg 8.0 reference header decoder (frame-length equations).
+# https://ffmpeg.org/doxygen/8.0/mpegaudiodecheader_8c_source.html
 mpeg_audio_frame_length() {
   local header=$1 offset=$2 flags fields version layer rate bitrate pad frame_length
   local rates=(44100 48000 32000 0)
@@ -190,6 +209,7 @@ mpeg_audio_frame_length() {
   printf '%d' "$frame_length"
 }
 
+# Require two compatible MPEG audio headers as a local confidence check.
 has_mpeg_audio_signature() {
   local header=$1 second
   second=$(mpeg_audio_frame_length "$header" 0) || return 1
@@ -200,6 +220,9 @@ has_mpeg_audio_signature() {
      (16#${header:4:2} & 0x0c) == (16#${header:second*2+4:2} & 0x0c) ))
 }
 
+# AAC ADTS fixed and variable header fields, including the syncword and frame length.
+# FFmpeg 7.1 reference parser, ff_adts_header_parse.
+# https://ffmpeg.org/doxygen/7.1/adts__header_8c_source.html
 adts_frame_length() {
   local header=$1 offset=$2 flags sampling size
   (( ${#header} >= (offset + 7) * 2 )) || return 1
@@ -214,6 +237,8 @@ adts_frame_length() {
   printf '%d' "$size"
 }
 
+# AAC LOAS syncword and 13-bit mux length in the FFmpeg 7.1 LATM decoder.
+# https://ffmpeg.org/doxygen/7.1/aacdec__latm_8h_source.html
 loas_frame_length() {
   local header=$1 offset=$2 middle size
   (( ${#header} >= (offset + 3) * 2 )) || return 1
@@ -225,6 +250,10 @@ loas_frame_length() {
   printf '%d' "$size"
 }
 
+# AC-3 and E-AC-3 syncword, bitstream ID, and frame-size fields.
+# FFmpeg 8.0 reference parser and ATSC A/52 frame-size/bitrate tables.
+# https://ffmpeg.org/doxygen/8.0/ac3__parser_8c_source.html
+# https://ffmpeg.org/doxygen/8.0/ac3tab_8c_source.html
 ac3_frame_length() {
   local header=$1 offset=$2 bsid fields sampling code rate size
   local bitrates=(32 40 48 56 64 80 96 112 128 160 192 224 256 320 384 448 512 576 640)
@@ -255,6 +284,7 @@ ac3_frame_length() {
   printf '%d' "$size"
 }
 
+# The requested frame count is a local confidence threshold.
 has_repeated_frames() {
   local header=$1 read_frame=$2 count=$3 offset=0 frame size
   for (( frame = 0; frame < count; frame++ )); do
@@ -263,6 +293,11 @@ has_repeated_frames() {
   done
 }
 
+# RFC 3551, section 4.5.8.1 and Table 3 (33-byte packing and sync nibble).
+# https://www.rfc-editor.org/rfc/rfc3551.html#section-4.5.8.1
+# ETSI GSM 06.10, section 4.2.11 (LTP lag range).
+# https://www.etsi.org/deliver/etsi_i_ets/300500_300599/30058002/01_60/ets_30058002e01p.pdf
+# The eight-frame requirement reduces incidental matches.
 has_gsm_signature() {
   local header=$1 frame relative lag
   # GSM 06.10 uses a four-bit marker and 33-byte frames without a file header.
@@ -276,6 +311,13 @@ has_gsm_signature() {
   done
 }
 
+# SWF File Format Specification v19 (archived text), SWF File Structure.
+# https://paperzz.com/doc/7855335/swf-file-format-specification-version-19
+# Open Flash reference for the FWS/CWS/ZWS signatures and header layout.
+# https://open-flash.github.io/documentation/swf/swf/
+# RFC 1950, section 2.2 (zlib CMF and FLG fields).
+# https://www.rfc-editor.org/rfc/rfc1950.html#section-2.2
+# The upper version bound is a plausibility check.
 has_swf_signature() {
   local header=$1 version size mode bits cmf flg compressed_size
   (( ${#header} >= 16 )) || return 1
@@ -308,6 +350,10 @@ has_swf_signature() {
   esac
 }
 
+# Monkey's Audio versions and old/new header layouts in FFmpeg 8.0 ape_read_header.
+# https://ffmpeg.org/doxygen/8.0/ape_8c_source.html
+# The file/libmagic audio rules also document the APE compression-level codes.
+# https://github.com/file/file/blob/master/magic/Magdir/audio
 has_ape_signature() {
   local header=$1 blob_size=$2 version descriptor_size format_size offset compression channels rate depth
   [[ ${header:0:8} == 4d414320 && ${#header} -ge 12 ]] || return 1
@@ -336,6 +382,9 @@ has_ape_signature() {
      channels > 0 && rate > 0 ))
 }
 
+# SMPTE ST 377-1 header partition pack key and run-in detection, as used by
+# the FFmpeg 8.0 mxf_probe implementation (mxf_header_partition_pack_key).
+# https://ffmpeg.org/doxygen/8.0/mxfdec_8c_source.html
 has_mxf_signature() {
   local header=$1
   # MXF permits a run-in before the SMPTE header partition key.
@@ -343,6 +392,13 @@ has_mxf_signature() {
   [[ $header =~ ^([[:xdigit:]]{2})*060e2b34020501010d0102010102[[:xdigit:]]{4} ]]
 }
 
+# MPEG transport stream packet header and sync byte (ITU-T H.222.0, chapter 2).
+# https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.222.0-202308-S%21%21PDF-E&lang=e&type=items
+# FFmpeg 8.0 reference constants for standard, prefixed and FEC packet sizes.
+# https://ffmpeg.org/doxygen/8.0/mpegts_8h_source.html
+# Its read_packet function documents the 192-byte layout and four-byte prefix.
+# https://ffmpeg.org/doxygen/8.0/mpegts_8c_source.html
+# The five-packet requirement is a local confidence threshold.
 has_transport_signature() {
   local header=$1 stride start packet offset flags
   for stride in 188 192 204; do
@@ -372,6 +428,14 @@ container_le64() {
   printf '%d' "$(( (high << 32) | low ))"
 }
 
+# IBM/Microsoft Multimedia Programming Interface and Data Specifications 1.0,
+# chapters 2 and 3 (RIFF/RIFX framing, WAVE and RMID).
+# https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/Docs/riffmci.pdf
+# Microsoft AVI RIFF documentation and OpenDML extensions (AVIX).
+# https://learn.microsoft.com/en-us/windows/win32/directshow/avi-riff-file-reference
+# https://www.loc.gov/preservation/digital/formats/fdd/fdd000442.shtml
+# EBU Tech 3306, Annex A (RF64, ds64 and 64-bit size fields).
+# https://tech.ebu.ch/files/live/sites/tech/files/shared/tech/tech3306v1_0.pdf
 has_riff_signature() {
   local header=$1 blob_size=$2 magic form size chunk_size data_size table_count
   (( ${#header} >= 40 )) || return 1
@@ -409,6 +473,9 @@ has_riff_signature() {
      chunk_size + (chunk_size & 1) <= size - 12 ))
 }
 
+# Apple Inside Macintosh: Sound, Sound Storage Formats (AIFF and AIFF-C
+# FORM identifiers, chunk ordering, big-endian lengths and padding).
+# https://developer.apple.com/library/archive/documentation/mac/pdf/Sound/Sound_Manager.pdf#page=78
 has_aiff_signature() {
   local header=$1 blob_size=$2 size chunk_size
   (( ${#header} >= 40 )) || return 1
@@ -424,6 +491,10 @@ has_aiff_signature() {
   (( size >= 12 && size <= blob_size - 8 && chunk_size + (chunk_size & 1) <= size - 12 ))
 }
 
+# MIDI Manufacturers Association RP-001, Standard MIDI Files Specification.
+# Header chunk, format, track-count and division fields.
+# https://midi.org/standard-midi-files
+# https://lzzet.com/api/static/pdf/StandardMIDIFiles.pdf#page=6
 has_midi_signature() {
   local header=$1 blob_size=$2 size format tracks division fps chunk_offset chunk_size
   [[ ${header:0:8} == 4d546864 ]] && (( ${#header} >= 28 )) || return 1
@@ -447,6 +518,10 @@ has_midi_signature() {
   return 0
 }
 
+# RFC 4867, sections 3 and 5 (AMR/AMR-WB storage headers, multichannel
+# descriptor, frame type, frame size and padding).
+# https://www.rfc-editor.org/rfc/rfc4867.html#section-5
+# The complete-frame checks are a local confidence threshold.
 has_amr_signature() {
   local header=$1 blob_size=$2 offset multichannel=0 channels=1 block channel frame_type frame_header bits size pad last
   local frame_bits
@@ -494,6 +569,10 @@ has_amr_signature() {
   return 0
 }
 
+# Microsoft Advanced Systems Format Specification, sections 3.1 and 10.3
+# (header GUID, object lengths, object count and reserved bytes).
+# https://exse.eyewated.com/fls/54b3ed95bbfb1a92.pdf#page=13
+# https://learn.microsoft.com/en-us/windows/win32/medfound/asf-file-structure
 has_asf_signature() {
   local header=$1 blob_size=$2 size objects first_size
   [[ ${header:0:32} == 3026b2758e66cf11a6d900aa0062ce6c ]] || return 1
@@ -507,6 +586,8 @@ has_asf_signature() {
   (( first_size >= 24 && first_size <= size - 30 ))
 }
 
+# RFC 9639, sections 8.1-8.2 (fLaC marker and STREAMINFO fields).
+# https://www.rfc-editor.org/rfc/rfc9639.html#section-8.2
 has_flac_signature() {
   local header=$1 blob_size=$2 min_block max_block min_frame max_frame sample_rate bit_depth
   # RFC 9639: the first metadata block is always a 34-byte STREAMINFO.
@@ -525,6 +606,8 @@ has_flac_signature() {
      sample_rate > 0 && bit_depth >= 4 ))
 }
 
+# RFC 3533, section 6 (OggS marker, page flags, version and lacing table).
+# https://www.rfc-editor.org/rfc/rfc3533.html#section-6
 has_ogg_signature() {
   local header=$1 blob_size=$2 flags segments page_size i
   # RFC 3533: a version-zero page has a 27-byte header and a lacing table.
@@ -544,6 +627,9 @@ has_ogg_signature() {
   (( page_size <= blob_size ))
 }
 
+# Oracle Solaris AU file format, au(5) (magic and six header fields).
+# https://docs.oracle.com/cd/E88353_01/html/E37852/au-5.html
+# The accepted encoding-number range is a plausibility check.
 has_au_signature() {
   local header=$1 blob_size=$2 offset size encoding rate channels
   # The Sun/NeXT AU header contains six big-endian 32-bit words.
@@ -561,6 +647,9 @@ has_au_signature() {
 
 # The ADIF helpers share a bit cursor with has_adif_signature. Only these
 # bounded reads use the trusted hex conversion, never the file's raw text.
+# AAC ADIF header and program configuration bit layouts (ISO/IEC 13818-7).
+# See the FAAD2 reference decoder, adif_header and program_config_element.
+# https://sources.debian.org/src/audacious-plugins/1.2.5-1/src/aac/libfaad2/syntax.c
 adif_read_bits() {
   local count=$1 nibble
   (( adif_pos + count <= ${#header} * 4 )) || return 1
@@ -657,6 +746,9 @@ has_adif_signature() {
   (( adif_pos / 8 < blob_size ))
 }
 
+# Adobe Video File Format Specification v10, The FLV Header and File Body
+# (signature, flags, DataOffset and PreviousTagSize0).
+# https://rtmp.veriskope.com/pdf/video_file_format_spec_v10.pdf#page=8
 has_flv_signature() {
   local header=$1 blob_size=$2 flags offset
   [[ ${header:0:8} == 464c5601 && ${#header} -ge 18 ]] || return 1
@@ -667,6 +759,9 @@ has_flv_signature() {
   (( (offset + 4) * 2 > ${#header} )) || [[ ${header:offset*2:8} == 00000000 ]]
 }
 
+# Apple Core Audio Format Specification 1.0, CAF File Header and
+# Audio Description Chunk (caff, desc, sample rate and channel count).
+# https://developer.apple.com/library/archive/documentation/MusicAudio/Reference/CAFSpec/CAF_spec/CAF_spec.html
 has_caf_signature() {
   local header=$1 rate_high
   # CAF v1 requires a 32-byte Audio Description chunk immediately after the file header.
@@ -678,6 +773,9 @@ has_caf_signature() {
     [[ ${header:56:8} != 00000000 && ${header:88:8} != 00000000 ]]
 }
 
+# WavPack 4 & 5 Binary File/Block Format, section 2 (32-byte block header,
+# block size and supported version values).
+# https://www.wavpack.com/WavPack5FileFormat.pdf#page=2
 has_wavpack_signature() {
   local header=$1 blob_size=$2 size version
   [[ ${header:0:8} == 7776706b && ${#header} -ge 64 ]] || return 1
@@ -687,6 +785,12 @@ has_wavpack_signature() {
      version >= 0x402 && version <= 0x410 ))
 }
 
+# Legacy MP+ signature/version variants in the file/libmagic audio rules.
+# https://github.com/file/file/blob/master/magic/Magdir/audio
+# SV7 header length and LE frame count (parser reference).
+# https://docs.rs/revelo-parsers-audio/latest/revelo_parsers_audio/mpc/index.html
+# SV8 specification (MPCK, packet lengths, stream header and version).
+# https://mutagen-specs.readthedocs.io/en/latest/mpc/sv8.html
 has_musepack_signature() {
   local header=$1 blob_size=$2 frames offset=4 cursor size byte key
   case "$header" in
@@ -724,6 +828,9 @@ has_musepack_signature() {
   return 1
 }
 
+# Quite OK Audio Format specification v1.1 (file/frame header, channels,
+# frame size, state and compressed sample slices).
+# https://qoaformat.org/qoa-specification.pdf
 has_qoa_signature() {
   local header=$1 blob_size=$2 samples channels rate frame_samples frame_size
   [[ ${header:0:8} == 716f6166 && ${#header} -ge 32 ]] || return 1
@@ -739,6 +846,11 @@ has_qoa_signature() {
      8 + frame_size <= blob_size ))
 }
 
+# RealAudio v3/v4 and RealMedia header layouts (reverse-engineered notes),
+# including the older RMF header variant.
+# https://wiki.multimedia.cx/index.php/RealMedia
+# FFmpeg 8.0 RealMedia demuxer for RealAudio header variants.
+# https://ffmpeg.org/doxygen/8.0/rmdec_8c_source.html
 has_realaudio_signature() {
   local header=$1 blob_size=$2 size offset
   [[ ${header:0:8} == 2e7261fd && ${#header} -ge 16 ]] || return 1
@@ -755,6 +867,7 @@ has_realaudio_signature() {
     (( 16#${header:offset*2:4} > 0 && 16#${header:offset*2+12:4} > 0 ))
 }
 
+# RealMedia .RMF header layout and legacy length variant (see RA/RM sources above).
 has_realmedia_signature() {
   local header=$1 blob_size=$2 size count_offset
   [[ ${header:0:8} == 2e524d46 && ${#header} -ge 32 && ${header:16:4} == 0000 ]] || return 1
@@ -769,6 +882,8 @@ has_realmedia_signature() {
   (( size + 10 <= blob_size && 16#${header:count_offset*2:8} > 0 ))
 }
 
+# True Audio TTA1 format description, header fields and CRC32.
+# https://tta.sourceforge.net/en/tta-format-description/
 has_tta_signature() {
   local header=$1 channels depth rate crc=0xffffffff expected offset bit
   [[ ${header:0:12} == 545441310[12]00 && ${#header} -ge 44 ]] || return 1
@@ -787,6 +902,9 @@ has_tta_signature() {
   (( (crc ^ 0xffffffff) == expected ))
 }
 
+# Creative Sound Blaster Series hardware/developer documentation,
+# Creative Voice File format (identifier, data offset, version and checksum).
+# https://pdos.csail.mit.edu/6.1810/2017/readings/hardware/SoundBlaster.pdf#page=126
 has_voc_signature() {
   local header=$1 blob_size=$2 offset version check
   [[ ${header:0:40} == 437265617469766520566f6963652046696c651a && ${#header} -ge 52 ]] || return 1
@@ -796,6 +914,9 @@ has_voc_signature() {
   (( offset >= 26 && offset < blob_size && check == ((~version + 0x1234) & 0xffff) ))
 }
 
+# ID3v2.2, 2.3 and 2.4 specifications (identifier, version, flags, tag size).
+# https://id3.org/Developer%20Information
+# https://id3.org/id3v2.4.0-structure#ID3v2_header
 has_id3_signature() {
   local header=$1 blob_size=$2 major flags reserved length=0 byte offset footer=0
   [[ ${header:0:6} == 494433 && ${#header} -ge 20 && ${header:8:2} != ff ]] || return 1
@@ -817,6 +938,12 @@ has_id3_signature() {
   (( 10 + footer + length <= blob_size ))
 }
 
+# ITU-T H.262, sections 6.2.2.1 and 6.3.3 (sequence header field layout).
+# https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.262-200002-S%21%21PDF-E&lang=e&type=items
+# ITU-T H.222.0, section 2.5.3.4 and Table 2-39 (MPEG-2 pack header).
+# https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.222.0-202308-S%21%21PDF-E&lang=e&type=items
+# FFmpeg 7.1 put_pack_header demonstrates the MPEG-1 and MPEG-2 bit layouts.
+# https://ffmpeg.org/doxygen/7.1/mpegenc_8c_source.html
 has_mpeg_video_signature() {
   local header=$1 marker width height aspect frame_rate flags stuffing_length
 
@@ -850,6 +977,9 @@ has_mpeg_video_signature() {
   esac
 }
 
+# Philips DSDIFF Specification v1.5, sections 2.3, 3 and 3.1 (FRM8,
+# DSD form, chunk size and mandatory first FVER chunk).
+# https://sonicstudio.com/pdf/dsd/DSDIFF_1.5_Spec.pdf
 has_dsdiff_signature() {
   local header=$1 blob_size=$2 size
   [[ ${header:0:8} == 46524d38 && ${header:24:8} == 44534420 ]] || return 1
@@ -871,6 +1001,9 @@ read_dsf_u64() {
   printf '%d' "$(( 16#$value ))"
 }
 
+# Sony DSF File Format Specification, section II (DSD, fmt and data
+# chunk layouts, channel type, sample format and block size).
+# https://dsd-guide.com/sites/default/files/white-papers/DSFFileFormatSpec_E.pdf
 has_dsf_signature() {
   local header=$1 blob_size=$2 header_size file_size metadata_offset format_size channel_type channels sample_rate bits block_size
   [[ ${header:0:8} == 44534420 && ${header:56:8} == 666d7420 ]] || return 1
@@ -899,6 +1032,8 @@ has_dsf_signature() {
 }
 
 # Read the byte width and value of a finite EBML data-size VINT.
+# RFC 8794, sections 4-6 (EBML variable-size integers and element sizes).
+# https://www.rfc-editor.org/rfc/rfc8794.html#section-4
 read_ebml_size() {
   local header=$1 offset=$2 first width=1 marker=128 value index
   (( offset < ${#header} / 2 )) || return 1
@@ -917,6 +1052,10 @@ read_ebml_size() {
   printf '%d %d' "$value" "$width"
 }
 
+# RFC 8794, sections 8.1 and 11.2 (EBML header and DocType element IDs).
+# https://www.rfc-editor.org/rfc/rfc8794.html#section-11.2
+# RFC 9559, section 4.3 (Matroska DocType and EBML constraints).
+# https://www.rfc-editor.org/rfc/rfc9559.html#section-4.3
 has_ebml_signature() {
   local header=$1 blob_size=$2 size_info size width end offset first marker id_width element_id
   [[ ${header:0:8} == 1a45dfa3 ]] || return 1
