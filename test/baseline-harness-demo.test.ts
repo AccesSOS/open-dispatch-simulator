@@ -1,12 +1,67 @@
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { test, describe } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DispatchSession, loadPackFromFile, SessionEvent } from '../src/index.js';
+import type { ProtocolPack } from '../src/index.js';
 
+////NOTE!!! This file was the original harness implementation prototype. To see the updated harness see file: baseline-harness-demo-additional.test.ts 
+
+
+const callType = { code: 'UNCON', name: 'Unconscious'}
+//Basic Testing Metadata 
+console.log('Date: ', (new Date(Date.now())).toString());
+console.log('Current Test Call-Type: ' + callType.name)
+//Load the call type
+
+//Check which packs support that. Record which have a route for the call-type and which do not.
+console.log('')
+console.log('Packs with existing routes or options for calltype' + callType.name + ':')
+console.log('us-alameda-police')
+console.log('us-nhtsa-emd')
+console.log('us-nj-emd')
+console.log('us-openises-emd')
+
+const supportingPacks = ['us-alameda-police', 'us-nhtsa-emd', 'us-nj-emd', 'us-openises-emd']
+
+
+//For each pack that supports the call type. Also have an array that can record the coverage for each pack
+
+  //Check if we have a script for that call type x pack
+
+  //Load the pack 
+  //Run the route and see if it picks the correct protocol for direct and indirect. For each,
+    //Load the data 
+    //Run the route
+    //Record the success of that 
+//Use the max coverage for the baseline but report back spoty coverage
+
+
+
+
+//-----Loading Protocol Packs 
 const packPath = fileURLToPath(new URL('../packs/us-openises-emd/pack.json', import.meta.url));
 const pack = loadPackFromFile(packPath);
+// finding a way to load the different protocol packs - this is the same as the two lines above but this would allow for 
+// const packsDir = fileURLToPath(new URL('../packs', import.meta.url));
+// const packs: ProtocolPack[] = readdirSync(packsDir).map((d) =>
+//   loadPackFromFile(join(packsDir, d, 'pack.json')),
+// );
+
+// For each pack
+//-----Identification of Pack using Pack id
+console.log('Test Pack: ', pack.id);
+
+// Search the pack if it has a case for handling the call type
+// Search the call-type script data to see if the script for that call type exists. 
+// If there is no data, then log no data testing for that one. - the loading of the data would help streamline the process 
 
 
+
+//For each pack, we need to check if it has a protocol that handles the call type
+let count = 0; 
+const detail = false; 
 describe('Call Type: UNCON', () => {
    test('Case ID: UNCON-DIRECT-01', () => {
     const events: SessionEvent[] = [];
@@ -16,11 +71,20 @@ describe('Call Type: UNCON', () => {
       'i dont know', 
       '0723432434', 
       'My family member is unconscious and not responding to me. I need help.',
-      'i dont know', 
+      '43', 
+      'i dont know',
       'No, they aren’t responding when I speak to them.', 
       'I don’t know if they’re breathing.', 
-      'maybe', 
-      'i dont know'
+      'male', 
+      'Henry',
+      'no', 
+      'I can\'t tell. I don\'t know.', 
+      'I just found them like this. I don’t know what happened.', 
+      'no', 
+      'im not sure', 
+      'im not sure', 
+      'im not sure', 
+      'no'
     ]; 
 
     for (const a of caller_response) {
@@ -32,6 +96,7 @@ describe('Call Type: UNCON', () => {
 
       try{
         assert.equal(r.protocolId, 'c6_unconscious_fainting');
+        count += 1; 
       } catch (AsertionError) {
         console.log(r)
       }
@@ -66,7 +131,7 @@ describe('Call Type: UNCON', () => {
       }
       assert.ok(s.isDone());
       const r = s.result();
-
+      assert.equal(r.protocolId, 'c6_unconscious_fainting');
       try{
         assert.equal(r.protocolId, 'c6_unconscious_fainting');
       } catch (AsertionError) {
