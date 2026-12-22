@@ -4,4 +4,5 @@ set -eu
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
 npm run check:sensitive-data -- --staged
+bash .githooks/checks/audio-video-scan.sh
 sh .githooks/checks/betterleaks-secret-scan.sh

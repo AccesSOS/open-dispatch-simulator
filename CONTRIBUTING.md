@@ -54,11 +54,41 @@ Add or update the active `pre-commit` hook for this repository so it also runs
 
 ### Pre-commit checks
 
-The shared hook runs two checks before each commit.
+The shared hook runs three checks before each commit.
 
 - **Personal data check.** Scans staged text for common personal-data patterns.
+- **Audio and video check.** Blocks staged media by known file extensions
+  and common file signatures, including chained extensions such as
+  `call.wav.txt` and `call.mp4.txt`.
 - **Betterleaks** scans staged changes for secrets and blocks the commit if it finds one.
    See [Secret scanning](#secret-scanning) for coverage and reviewer guidance.
+
+### Audio scanning
+
+- Audio and video files are prohibited in commits throughout the repository,
+  including tests and fixtures. Store real recordings only in the local,
+  gitignored `replay-private/` directory or in a private `voice-calls/`
+  directory outside the checkout.
+- **Covered by automation.** The shared pre-commit hook checks staged files,
+  and CI checks all tracked files. Both apply case-insensitive rules for
+  known audio and video extensions, including chained extensions such as
+  `call.wav.txt` and `call.mp4.txt`.
+- **File signatures.** Both scans inspect Git index blobs for common media
+  signatures, including WAV/AVI, AIFF, MP4/MOV/M4A/3GP, MKV/WebM, Ogg,
+  FLAC, MP3, ASF, FLV, MPEG-PS, MPEG-TS, AU and AMR. Basic header checks
+  reduce false positives for FLAC, Ogg, AIFF, AMR, AU and RIFF.
+  MPEG transport streams with `.ts` or `.mts` filenames are detected
+  by signature because TypeScript also uses these extensions.
+- **Limitations.** Detection is best-effort. Renamed or extensionless
+  files using uncommon media formats may escape detection. Non-media
+  binary files beginning with recognizable media headers may also be
+  blocked. The tracked scan checks the current Git index. Recordings
+  removed from the current snapshot may persist in earlier commits
+  and other copies of the repository.
+- **Incident response.** If media is staged or already committed,
+  follow the procedure in
+  [SECURITY.md](SECURITY.md#if-audio-or-video-is-staged-or-committed).
+  Report potentially exposed real recordings privately.
 
 ### Secret scanning
 
@@ -75,6 +105,7 @@ The shared hook runs two checks before each commit.
 
 ## Practical bits
 
+- `npm test` runs the suite; `npm run typecheck` must pass. Both run keyless.
 - The staged-file privacy check scans staged text before each commit. CI also scans all tracked
   text files with `npm run check:sensitive-data`. The scanner checks email addresses,
   formatted phone numbers, US SSNs, and likely payment-card numbers. It exempts the published
@@ -90,10 +121,14 @@ The shared hook runs two checks before each commit.
   contains no personal information. If a finding is an intentional synthetic example, use the
   existing reserved placeholders where possible and explain the context in review; do not add
   broad scanner exclusions.
-- `npm test` runs the suite; `npm run typecheck` must pass. Both run keyless.
 - Manual smoke test (requires internet access): Run `bash test/betterleaks-smoke.sh` from the
   repository root. In a disposable clone, it verifies that the hook accepts clean changes and
   rejects a commit containing a staged synthetic secret.
+- Manual smoke test (does not require internet access):
+  `bash test/audio-video-smoke.sh` from the repository root verifies
+  extension and common-signature detection, extensionless and
+  header-like text, hook wiring, tracked-file scanning, and
+  deletion and untracked-file handling.
 - Schema changes bump `schemaVersion` and must keep the reference pack loading.
 - New packs live in `packs/<jurisdiction-slug>/pack.json` and validate against
   `schema/pack.schema.json`.
